@@ -1,0 +1,5 @@
+{
+  "id": "weekday",
+  "name": "今天星期几",
+  "source": "const date = new Date(now); return date.toLocaleDateString('zh-CN', { weekday: 'long' }) + '\\n' + date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });"
+}
