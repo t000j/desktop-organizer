@@ -267,7 +267,7 @@ impl Card<'_> {
     fn weather(&self) {
         let (r, o) = (self.r, &self.p.options);
         let Some(city) = &o.city else { self.hint("选择城市，显示本地时间和天气"); return };
-        let Some(slot) = self.data.weather.get(city) else { self.hint("点击前往系统与隐私，开启联网天气"); return };
+        let Some(slot) = self.data.weather.get(city) else { self.hint("点击开启联网天气"); return };
         let Some(data) = &slot.data else {
             self.hint(if slot.error.is_empty() { "正在更新天气…" } else { "更新失败，点击查看详情" });
             self.center("↻", Rect::new(r.x + r.w - 29, r.y + r.h - 24, 29, 24), 18, false, 0.9);
@@ -545,7 +545,7 @@ impl Card<'_> {
 
     fn clipboard(&self) {
         let clips = &self.data.clipboard;
-        if !clips.enabled { self.hint("请在系统与隐私中开启剪贴板"); return; }
+        if !clips.enabled { self.hint("请在组件权限中开启剪贴板"); return; }
         if !clips.history {
             if clips.current.is_empty() { self.hint("没有可显示的文本"); }
             else { self.label(&clips.current, self.r.inset(4), 14, false, 0.93); }
@@ -571,7 +571,7 @@ impl Card<'_> {
         if rows.is_empty() {
             self.hint(match self.p.options.style.as_str() {
                 "favorites" => "在文件右键菜单中添加收藏", "modified" => "暂无可用文件",
-                "windows" if !self.data.recent_enabled => "请在系统与隐私中开启最近访问",
+                "windows" if !self.data.recent_enabled => "请在组件权限中开启最近访问",
                 "windows" => "Windows 暂无可用的最近文档",
                 _ => "从整理器打开的文件会显示在这里",
             });
@@ -587,7 +587,7 @@ impl Card<'_> {
                     if let Some(image) = assets.get(row, px(32, self.f.dpi), true) {
                         let _ = self.d.image(Rect::new(rect.x + 3, rect.y + 6, 32, 32), image);
                     }
-                    self.label(&row.name, Rect::new(rect.x + 44, rect.y + 2, rect.w - 48, 22), 13, true, 0.95);
+                    self.label(row.display_name(), Rect::new(rect.x + 44, rect.y + 2, rect.w - 48, 22), 13, true, 0.95);
                     let info = format!("修改于 {}  ·  {}", widgets::modified(row.modified), row.size_text());
                     self.label(&info, Rect::new(rect.x + 44, rect.y + 23, rect.w - 48, 18), 11, false, 0.6);
                 }

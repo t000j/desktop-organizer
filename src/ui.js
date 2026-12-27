@@ -15,7 +15,7 @@ const disabled = flag => flag ? ' disabled' : '';
 const types = {clock:'时钟',weather:'天气',music:'音乐播放器',calendar:'日历',todo:'待办事项',note:'便签',focus:'番茄钟',
   recent:'最近文件',clipboard:'剪贴板',launcher:'快捷启动',photos:'照片墙',countdown:'倒计时',monitor:'系统监控',activity:'工作统计',wallpaper:'壁纸轮换'};
 const actions = {reference:'添加引用',move:'移动',copy:'复制',rename:'重命名',delete:'删除到恢复区',tag:'添加标签',review:'待确认',ignore:'忽略',detach:'移除引用'};
-const kinds = {'virtual-panel':'放入虚拟面板','real-folder':'移动到真实目录',tag:'添加标签',confirm:'待确认',ignore:'忽略'};
+const kinds = {'virtual-panel':'收纳到文件分区','real-folder':'移动到真实目录',tag:'添加标签',confirm:'待确认',ignore:'忽略'};
 const icons = {
   panels:'M3 4h7v16H3z M14 4h7v6h-7z M14 14h7v6h-7z',
   theme:'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 0-4c-2 0-2-4 1-4h4c5 0 3-10-6-10 M7 10h.1 M11 7h.1 M16 8h.1 M7 14h.1',
@@ -37,7 +37,7 @@ const icons = {
   collect:'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M17 13v8 M13 17h8',
 };
 const icon = name => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[name] || icons.panels}"/></svg>`;
-const menu = {panels:'面板管理',widgets:'组件中心',theme:'主题与外观',layouts:'布局与历史',rules:'整理规则',settings:'系统与隐私',help:'操作指南'};
+const menu = {panels:'我的桌面',widgets:'组件中心',theme:'外观',layouts:'桌面布局',settings:'设置'};
 let state = {}, current = '', active = '', data = {}, hits = [], cursor = 0, theme = null, tasks = [];
 let toastTimer, debounce, themeFrame, editDirty = false;
 let editSeq = 0, savingSeq = -1;
@@ -66,7 +66,7 @@ function btn(text, act, id = '', style = '', extra = '', glyph = '') {
 function go(text, target, id = '', style = '', glyph = '') {
   return `<button type="button" class="${style}" data-page="${esc(target)}" data-id="${esc(id)}">${glyph?icon(glyph):''}${esc(text)}</button>`;
 }
-const head = (title, hint, right = '') => `<header class="head"><div><h1>${esc(title)}</h1><p>${esc(hint)}</p></div><div class="actions">${right}</div></header>`;
+const head = (title, hint = '', right = '') => `<header class="head"><div><h1>${esc(title)}</h1>${hint?`<p>${esc(hint)}</p>`:''}</div>${right?`<div class="actions">${right}</div>`:''}</header>`;
 const field = (label, content) => `<label class="field"><span>${esc(label)}</span>${content}</label>`;
 const input = (id, value = '', placeholder = '', type = 'text', extra = '') =>
   `<input type="${type}" id="${id}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${extra}>`;
@@ -76,36 +76,39 @@ const select = (id, items, selected) => `<select id="${id}">${options(items, sel
 const check = (id, label, value) => `<label class="choice"><input id="${id}" type="checkbox"${checked(value)}>${esc(label)}</label>`;
 const empty = message => `<div class="empty">${esc(message)}</div>`;
 const note = (message, warn = false) => `<div class="notice${warn ? ' warn' : ''}">${esc(message)}</div>`;
+const maskStatus = () => `<div class="notice warn" id="mask-status" role="status" ${state.maskProblem?'':'hidden'}>${esc(state.maskProblem)}</div>`;
 const virtual = p => !p.widget && !p.real_folder;
-const panelName = id => state.panels.find(p => p.id === id)?.title || '目标面板不存在';
+const panelName = id => state.panels.find(p => p.id === id)?.title || '目标分区不存在';
 const pluginName = kind => state.plugins.find(p => 'plugin:' + p.id === kind)?.name || '脚本组件';
-const panelKind = p => p.widget ? types[p.widget] || pluginName(p.widget) : p.real_folder ? '真实目录' : '虚拟面板';
+const panelKind = p => p.widget ? types[p.widget] || pluginName(p.widget) : p.real_folder ? '文件夹' : '文件分区';
 const elementId = (prefix, id) => prefix + '-' + id;
 const screens = () => state.monitors.map((m,i) => [m.name, `显示器 ${i+1} · ${m.w}×${m.h} · ${Math.round(m.dpi/96*100)}%${m.primary?' · 主屏':''}`]);
-const switcher = (key, title, help, checkedValue = state.prefs[key]) =>
-  `<label class="switch"><span><strong>${esc(title)}</strong><p>${esc(help)}</p></span><input type="checkbox" data-pref="${key}"${checked(checkedValue)}></label>`;
+const switcher = (key, title, help = '', checkedValue = state.prefs[key]) =>
+  `<label class="switch"><span><strong>${esc(title)}</strong>${help?`<p>${esc(help)}</p>`:''}</span><input type="checkbox" data-pref="${key}"${checked(checkedValue)}></label>`;
 function renderNav() {
-  const tab = ({new:'panels',preview:'rules',rule:'rules'})[current] || current;
+  const tab = ({new:active?'widgets':'panels',preview:['rules','pending'].includes(data.kind)?'settings':'panels',
+    rules:'settings',rule:'settings',help:'settings'})[current] || current;
   $('nav').innerHTML = Object.entries(menu).map(([id,label]) =>
     `${id==='settings'?'<span class="nav-sep"></span>':''}<button class="${tab===id?'active':''}" data-page="${id}" ${tab===id?'aria-current="page"':''}>
-      ${icon(id)}${label}${id==='rules' && state.pending?`<span class="chip">${state.pending}</span>`:''}</button>`).join('');
-  const undo = state.undo ? '撤销' + state.undo : '暂无可撤销的操作';
-  $('foot').innerHTML = btn(state.hidden?'显示全部面板':'暂时隐藏面板','toggle','','quiet','',state.hidden?'eye':'hide') +
-    btn('撤销上一步','undo','','quiet',`title="${esc(undo)}" aria-label="${esc(undo)}"${disabled(!state.undo)}`,'undo');
+      ${icon(id)}${label}</button>`).join('');
+  $('foot').innerHTML = state.hidden && !['panels','preview'].includes(current) ? btn('显示分区和组件','showDesktop','','quiet','','eye') : '';
 }
 function panelList(id) {
-  return `<div class="panel-list" aria-label="我的面板">${state.panels.map(p => `<button data-page="panels" data-id="${esc(p.id)}"
+  return `<div class="panel-list" aria-label="分区和组件">${state.panels.map(p => `<button data-page="panels" data-id="${esc(p.id)}"
     class="${p.id===id?'active':''}" aria-pressed="${p.id===id}">
     <span class="panel-glyph">${icon(p.widget?'widgets':p.real_folder?'folder':'panels')}<i class="dot" style="background:${hex(p.color || state.look.accent)}"></i></span>
     <span class="grow"><span class="ell">${esc(p.title)}</span><small class="ell" id="${esc(elementId('count',p.id))}">${esc(panelSummary(p))}</small></span>
     </button>`).join('')}</div>`;
 }
 function panelSummary(p) {
-  return panelKind(p) + (p.hidden?' · 已隐藏':p.widget?'':` · ${p.count} 项`) + (p.group ? (p.stacked?' · 堆叠':' · 标签') : '');
+  if (p.hidden) return '已隐藏';
+  if (p.group && !p.active) return p.stacked?'已堆叠':'其他标签页';
+  if (p.collapsed) return '已折叠';
+  return p.widget?'组件':`${p.count} 项${p.real_folder?' · 文件夹':''}`;
 }
 function placementEditor(p) {
   if (p.positionLocked) return note(state.locked?'布局已锁定。解除全局锁定后可以调整位置。':'位置已锁定。取消锁定并保存后可以调整位置。');
-  if (p.group && !p.active) return note('切到此面板后可以一起调整同组面板的位置和尺寸。');
+  if (p.group && !p.active) return note('切换到此项后可调整整组位置和尺寸。');
   const m=state.monitors.find(m=>m.name===p.monitor) || state.monitors[0];
   if (!m) return '';
   const unit=n=>Math.round(n*96/m.dpi);
@@ -117,13 +120,13 @@ function placementEditor(p) {
       <div class="place-stage">
         <div id="place-map" role="group" aria-label="所选屏幕的工作区">
           <div id="place-neighbors"></div>
-          <button type="button" id="place-mark" aria-label="拖动调整面板位置，方向键微调，按住 Shift 加速"><i></i></button>
+          <button type="button" id="place-mark" aria-label="拖动调整位置，方向键微调，按住 Shift 加速"><i></i></button>
         </div>
       </div>
       <div class="place-fields">${fields.map(([key,title,n,min,max])=>field(title,
         input('place-'+key,Math.max(min,unit(n)),'','number',`data-axis="${key}" min="${min}" max="${max}" step="1" required`))).join('')}</div>
     </div>
-    <p id="place-help">拖动蓝色面板或输入逻辑像素。方向键微调，按住 Shift 每次移动 10。${p.group?'整组一起调整。':''}</p>
+    <p id="place-help">拖动蓝色区域或输入数值。按方向键微调，按住 Shift 加速。${p.group?'整组一起调整。':''}</p>
   </section>`;
 }
 function placeBounds() {
@@ -185,44 +188,57 @@ function bindPlacement() {
 }
 function panelsPage() {
   const p = state.panels.find(p => p.id===active) || state.panels[0];
-  const title = head('面板管理', `共 ${state.panels.length} 个面板。在桌面拖动标题栏可移动，双击可折叠。`,
-    btn('快速收纳桌面','organize','','','','collect')+go('新建面板','new','','primary','plus'));
-  if (!p) return title + empty('还没有面板，先创建一个收件箱吧。');
+  const title = head('我的桌面','',go('新建文件分区','new','','','plus')+
+    (state.panels.some(virtual)?btn('快速收纳','organize','','primary','','collect'):go('添加组件','widgets','','primary','widgets')));
+  if (!p) return title + empty('创建文件分区或添加组件，开始整理桌面。');
   active = p.id;
   tasks = (p.tasks || []).map(t => ({...t}));
   const tabCandidates = state.panels.filter(q => q.id !== active).map(q => [q.id,q.title]);
   const grouped = p.group ? state.panels.find(q => q.id !== active && q.group === p.group)?.id : '';
-  const common = `<div class="grid">
-      ${field('面板名称', input('p-title',p.title,'','text','maxlength="64" required'))}
-      ${field('所在屏幕',select('p-monitor',screens(),p.monitor))}
-      <div class="row">${field('强调色',input('p-color',hex(p.color || state.look.accent),'','color'))}${check('p-auto','跟随全局',!p.color)}</div>
-      ${field('不透明度 · 留空跟随全局',input('p-opacity',p.opacity_override,'80 – 255','number','min="80" max="255"'))}
-    </div><div class="row">${check('p-lock',p.group?'锁定整组位置':'锁定位置',p.locked)}${check('p-fold','折叠面板',p.collapsed)}</div>${placementEditor(p)}`;
-  const fileSettings = p.widget ? '' : `<div class="section stack">
+  const visibility = `<div id="restore-bar" class="notice between restore-bar" ${state.hidden?'':'hidden'}><span>桌面分区和组件已隐藏</span>
+    ${btn('恢复显示','showDesktop','','slim primary','','eye')}</div>`;
+  const common = `<div class="${state.monitors.length>1?'grid':''}">
+      ${field('名称',input('p-title',p.title,'','text','maxlength="64" required'))}
+      <div ${state.monitors.length<2?'hidden':''}>${field('显示器',select('p-monitor',screens(),p.monitor))}</div>
+    </div>`;
+  const advanced = `<details class="section" id="placement-options"><summary>位置与外观</summary><div class="stack">
     <div class="grid">
+      <div class="row">${field('强调色',input('p-color',hex(p.color || state.look.accent),'','color'))}${check('p-auto','跟随主题',!p.color)}</div>
+      ${field('不透明度',input('p-opacity',p.opacity_override,'跟随主题','number','min="80" max="255"'))}
+    </div><div class="row">${check('p-lock',p.group?'锁定整组位置':'锁定位置',p.locked)}${check('p-fold','折叠',p.collapsed)}</div>
+    ${placementEditor(p)}</div></details>`;
+  const files = p.widget ? '' : `<div class="grid">
       ${field('视图',select('p-view',[['grid','网格'],['list','列表'],['details','详细信息']],p.view))}
       ${field('排序',select('p-sort',[['name','名称'],['type','类型'],['size','大小'],['modified','修改时间']],p.sort))}
-      ${field('图标尺寸 · 留空跟随全局',input('p-icon',p.icon_size,'24 – 96','number','min="24" max="96"'))}
-      <div class="stack tight">${check('p-desc','降序',p.descending)}${check('p-thumb','图片缩略图',p.thumbnails)}</div>
+      ${field('图标大小',input('p-icon',p.icon_size,'跟随主题','number','min="24" max="96"'))}
+      <div class="row">${check('p-desc','降序',p.descending)}${check('p-thumb','缩略图',p.thumbnails)}</div>
     </div>
-    <div class="row">${btn('添加文件','pick',active,'slim')}${btn('添加文件夹','pickFolder',active,'slim')}${btn('搜索','filter',active,'slim')}
-      ${p.real_folder?btn('打开目录','directory',active,'slim'):btn('清理失效引用','cleanup',active,'slim')}
-    </div></div>`;
-  const widget = p.widget ? widgetEditor(p) : '';
-  const group = !tabCandidates.length ? '' : `<section class="card stack"><div class="between"><h2>组合面板</h2>${p.group?btn('移出组','ungroup',active,'quiet slim'):''}</div>
-    ${field('选择另一个面板',select('partner',tabCandidates,grouped))}
-    <div class="row">${btn('并成标签页','tabs',active)}${btn('堆叠显示','stack',active)}</div></section>`;
-  return title + `<div class="split">${panelList(active)}<div class="stack">
+    <div class="row">${btn('添加文件','pick',active,'slim')}${btn('添加文件夹','pickFolder',active,'slim')}
+      ${p.real_folder?btn('打开文件夹','directory',active,'slim'):btn('清理失效项','cleanup',active,'slim','id="cleanup"'+(p.missing?'':' hidden'))}
+    </div>`;
+  const group = !tabCandidates.length ? '' : `<details class="card" id="group-options"><summary>组合显示</summary><div class="stack">
+    ${field('与以下分区或组件组合',select('partner',tabCandidates,grouped))}
+    <div class="row">${btn('合并为标签页','tabs',active)}${btn('堆叠','stack',active)}${p.group?btn('移出组','ungroup',active,'quiet slim'):''}</div></div></details>`;
+  const reveal = p.hidden || (p.group && !p.active) || p.collapsed;
+  return title + visibility + maskStatus() + `<div class="split">${panelList(active)}<div class="stack">
     <form class="card stack" id="panel-form">
-      <div class="between"><div class="row"><span class="chip ${p.real_folder?'amber':''}">${esc(panelKind(p))}</span>
-        ${p.missing?`<span class="warn">${p.missing} 个引用失效</span>`:''}</div>
-        ${btn(p.hidden?'重新显示':'切到此面板','activate',active,'slim')}</div>
-      ${p.real_folder?note('真实文件操作会先预览。当前根目录 ' + p.real_folder,true):''}
-      ${p.error?note(p.error,true):''}${widget}${common}${fileSettings}
-      <div class="section actions panel-save"><small id="unsaved" role="status" hidden>修改未保存</small>
-      ${p.hidden?'':btn('隐藏','hidePanel',active,'quiet')}${btn('删除面板','deletePanel',active,'danger')}
-      <button class="primary" type="submit" title="Ctrl + S">保存面板</button></div>
+      <div class="between"><h2>${esc(panelKind(p))}</h2>
+        ${reveal?btn(p.collapsed?'展开':'显示','widgetReveal',active,'slim'):''}</div>
+      ${p.real_folder?note('拖入时将预览移动或复制到 '+p.real_folder,true):''}
+      <div id="panel-status" class="notice warn" role="status" hidden></div>
+      ${common}${p.widget?widgetEditor(p):files}${advanced}
+      <div class="section between panel-save"><div class="row">
+        ${p.hidden?'':btn('隐藏','hidePanel',active,'quiet slim')}${btn(p.widget?'移除组件':'删除分区','deletePanel',active,'quiet slim remove-panel')}</div>
+        <div class="actions"><small id="unsaved" role="status" hidden>未保存</small>
+          <button class="primary" type="submit" title="Ctrl + S">保存</button></div></div>
     </form>${group}</div></div>`;
+}
+function panelStatus(p) {
+  const status=$('panel-status');
+  if (!status || !p) return;
+  status.textContent=p.error || (p.missing?`${p.missing} 项已失效，可右键重新定位。`:'');
+  status.hidden=!status.textContent;
+  if ($('cleanup')) $('cleanup').hidden=!p.missing;
 }
 function taskProgress() {
   if ($('task-progress')) $('task-progress').textContent = tasks.filter(t=>t.done).length+' / '+tasks.length+' 已完成';
@@ -269,30 +285,26 @@ function savePanel() {
   post('editPanel',next);
 }
 function newPage() {
-  const list = [['virtual','虚拟面板'],['folder','真实目录 / 云盘文件夹'],['onedrive','本机 OneDrive 根目录'],
-    ...Object.entries(types),...state.plugins.map(p => ['plugin:'+p.id,p.name+' · 脚本'])];
-  const mode = active || 'virtual';
-  return head('新建面板','选择收纳方式，随后可以继续编辑外观和内容。',go('返回面板','panels')) +
+  const widget = types[active] || state.plugins.find(p=>'plugin:'+p.id===active)?.name;
+  const modes = [['virtual','收纳文件，保留原位置'],['folder','显示已有文件夹'],['onedrive','显示 OneDrive']];
+  const title = widget ? `添加${widget}` : '新建文件分区';
+  const size = types[active] ? field('尺寸',sizeSelect('new-size',false)) : '';
+  const monitor = state.monitors.length>1 ? field('显示器',select('new-monitor',screens(),'')) : '';
+  return head(title,widget?'':'在当前桌面添加一个收纳框。') +
     `<form id="new-form" class="card stack">
-      ${field('类型',select('mode',list,mode))}
-      ${field('面板名称',input('new-title',mode==='virtual'?'新面板':list.find(x=>x[0]===mode)?.[1]||'新面板','','text','required maxlength="64"'))}
-      <div id="folder-picker" hidden><div class="row nowrap">${input('folder','','本地目录或云盘客户端的同步目录')}${btn('浏览…','folder','folder')}</div></div>
-      ${field('创建位置',select('new-monitor',screens(),''))}
-      <div id="new-size-row" hidden>${field('组件尺寸',sizeSelect('new-size',false))}</div>
-      <div id="mode-info" class="notice"></div>
-      <div class="actions"><button type="submit" class="primary">创建面板</button></div>
+      ${field('名称',input('new-title',widget||'新分区','例如，工作资料','text','required maxlength="64"'))}
+      ${widget?input('mode',active,'','hidden'):`${field('收纳方式',select('mode',modes,'virtual'))}
+        <div id="folder-picker" hidden><div class="row nowrap">${input('folder','','选择文件夹','text','aria-label="文件夹路径"')}${btn('浏览…','folder','folder')}</div></div>
+        <div id="mode-info" class="notice warn" hidden>拖入文件时将预览实际移动或复制。</div>`}
+      ${size}${monitor}
+      <div class="actions">${go('取消',widget?'widgets':'panels')}<button type="submit" class="primary">${widget?'添加到桌面':'创建分区'}</button></div>
     </form>`;
 }
-function explainMode(reset) {
-  const mode = val('mode');
-  const folder = mode==='folder' || mode==='onedrive';
-  $('folder-picker').hidden = mode!=='folder';
-  $('new-size-row').hidden = !types[mode];
-  $('mode-info').className = 'notice' + (folder?' warn':'');
-  $('mode-info').textContent = mode==='virtual' ? '推荐。仅记录引用，原文件继续保留在原来的位置。' :
-    folder ? '会展示实际文件夹内容。拖入时先预览移动，按住 Ctrl 拖入可复制。云盘文件由本机同步客户端提供。' :
-    catalog[mode]?.[1] || '从面板菜单可编辑标题、外观和内容。';
-  if (reset) $('new-title').value = mode==='virtual'?'新面板':mode==='folder'?'文件夹':mode==='onedrive'?'OneDrive':types[mode]||pluginName(mode);
+function explainMode() {
+  if (!$('folder-picker')) return;
+  $('folder-picker').hidden = val('mode')!=='folder';
+  $('folder').required = val('mode')==='folder';
+  $('mode-info').hidden = val('mode')==='virtual';
 }
 
 const looks = {'light-glass':'冰川白','dark-glass':'极简黑曜',aurora:'极光渐变',clear:'无界透明',anime:'二次元',minimal:'纯色极简'};
@@ -317,34 +329,36 @@ function themePage() {
   const sliders = ranges.map(([key,title,min,max]) =>
     `<label class="field"><span class="between">${title}<output id="out-${key}" class="rangeoutput">${units(key,theme[key])}</output></span>
     <input id="look-${key}" type="range" min="${min}" max="${max}" value="${theme[key]}"></label>`).join('');
-  return head('主题与外观','工作区和桌面面板可以使用不同的配色。',
-    btn('导入主题','importTheme') + btn('导出主题','exportTheme')) +
-    `<div class="stack">
+  return head('外观') + `<div class="stack">
       <section class="card mode-row between">
-        <div><h2>工作区配色</h2><p>用于设置和搜索窗口，切换后自动保存。</p></div>
+        <h2>窗口配色</h2>
         <div class="mode-switch" role="group" aria-label="工作区配色">
           ${btn('浅色','workspaceMode','light','',`aria-pressed="${!state.prefs.workspace_dark}"`,'sun')}
           ${btn('深色','workspaceMode','dark','',`aria-pressed="${!!state.prefs.workspace_dark}"`,'moon')}
         </div>
       </section>
-      <div class="theme-heading"><h2>桌面面板</h2><p>选择主题后在桌面预览，点击「保存外观」生效。</p></div>
+      <div class="theme-heading"><h2>桌面主题</h2><p>选择后预览，保存后生效。</p></div>
       <section class="grid three">${cards}</section>
       <section class="card stack" id="look-fields">
-        <h2>材质和排版</h2><div class="grid">${sliders}</div>
+        <div class="grid">${sliders}</div>
+        <details class="section" id="more-theme"><summary>更多外观选项</summary><div class="stack">
         <div class="section grid">
           ${field('字体',input('font',theme.font,'Microsoft YaHei UI','text','maxlength="64" list="fonts"'))}
           <datalist id="fonts"><option>Microsoft YaHei UI</option><option>Segoe UI</option><option>Microsoft YaHei</option><option>SimSun</option></datalist>
           ${field('默认强调色',input('accent',hex(theme.accent),'','color'))}
         </div>
         <div class="section stack">
-          ${switcher('auto_contrast','跟随壁纸明暗','根据面板覆盖的壁纸区域选择文字和背景。',theme.auto_contrast)}
-          ${switcher('auto_accent','提取壁纸颜色','替换跟随全局配色的面板强调色。',theme.auto_accent)}
-          ${switcher('motion','界面动效','开启悬停放大、翻页动画、封面旋转与相册淡入。',theme.motion)}
+          ${switcher('auto_contrast','跟随壁纸明暗','',theme.auto_contrast)}
+          ${switcher('auto_accent','提取壁纸颜色','',theme.auto_accent)}
+          ${switcher('motion','界面动效','',theme.motion)}
+        </div>
+        <div class="row">${btn('导入主题','importTheme','','slim')}${btn('导出主题','exportTheme','','slim')}</div>
+        </div></details><div class="stack" ${['anime','clear'].includes(theme.theme)?'':'hidden'}>
           ${theme.theme==='anime'?pickLine('theme-bg','本地背景图',theme.background,'file','选择 JPG、PNG、WEBP 等本机图片'):''}
           ${theme.theme==='clear'?note('无界透明会隐藏底色、阴影和边框，保留文字与操作区域。'):''}
         </div>
       </section>
-      ${state.hidden?note('目前全部面板已隐藏，显示面板后可查看桌面上的实际效果。'):''}
+      ${state.hidden?note('分区和组件已隐藏，显示后可预览主题。'):''}
       <footer class="between sticky">${btn('恢复默认值','themeDefault','','quiet')}<div class="actions">
       ${btn('取消调整','themeReset')}${btn('保存外观','saveTheme','','primary')}</div></footer>
     </div>`;
@@ -381,8 +395,8 @@ const templates = [
 function layoutRows(list, history) {
   if (!list.length) return empty(history?'布局变化后会在这里保留历史版本。':'还没有保存命名布局。');
   return list.map(l => `<div class="entry">
-    <div class="grow"><h3>${esc(l.name)} ${!history && l.id===state.active?'<span class="chip">当前项目</span>':''}</h3>
-    <p>${esc(date(l.saved))} · ${l.count} 个面板 · ${l.screens} 块屏幕</p></div>
+    <div class="grow"><h3>${esc(l.name)} ${!history && l.id===state.active?'<span class="chip">当前布局</span>':''}</h3>
+    <p>${esc(date(l.saved))} · ${l.count} 项 · ${l.screens} 块屏幕</p></div>
     <div class="actions">${history?btn('还原版本','restore',l.id):btn('切换','loadLayout',l.id)+btn('删除','deleteLayout',l.id,'quiet slim')}</div>
     </div>`).join('');
 }
@@ -391,36 +405,34 @@ function layoutsPage() {
     <span class="mini">${blocks.map(([x,y,w,h]) => `<i style="left:${x}%;top:${y}%;width:${w}%;height:${h}%"></i>`).join('')}</span>${label}</button>`).join('');
   const binding = state.prefs.desktops[state.desktopId] || '';
   const activeName = state.layouts.find(l=>l.id===state.active)?.name || '';
-  return head('布局与历史','布局包含面板、外观与文件引用。恢复布局不会移动文件。',btn('导入布局','importLayout')+btn('导出当前','exportLayout')) +
+  return head('桌面布局','保存或切换整套分区、组件和外观。',btn(state.locked?'解锁布局':'锁定布局','lockAll')) +
     `<div class="stack">
-      <section class="card stack"><div class="between"><h2>快速排布</h2>${btn(state.locked?'解锁布局':'锁定布局','lockAll','','slim')}</div>
-        <div class="grid three">${presets}</div><p>按当前工作区和缩放比例排布。切换已保存布局后，自动规则会暂停。</p>
+      <section class="card stack"><h2>快速排布</h2><div class="grid three">${presets}</div></section>
+      <section class="card stack"><h2>我的布局</h2>
+        <form id="layout-form" class="row nowrap">${input('layout-name',activeName,'布局名称','text','maxlength="80" required aria-label="布局名称"')}
+        <button type="submit" class="primary">保存当前布局</button></form>
+        ${state.layouts.length?`<div>${layoutRows(state.layouts,false)}</div><p>切换布局会暂停自动整理，原文件位置不变。</p>`:''}
       </section>
-      <section class="card stack"><h2>项目布局</h2>
-        <form id="layout-form" class="row nowrap">${input('layout-name',activeName,'例如，期末阅卷','text','maxlength="80" required')}
-        <button type="submit" class="primary">保存当前</button></form>
-        <div>${layoutRows(state.layouts,false)}</div>
-      </section>
-      <section class="card stack"><h2>虚拟桌面联动</h2>
-        <p>回到此 Windows 虚拟桌面时载入关联布局。本次运行中优先恢复该桌面的临时调整。</p>
-        <div class="path">${esc(state.desktopId || '未能识别当前虚拟桌面，请切回一个普通应用再打开本页。')}</div>
-        <div class="row nowrap">${select('binding',[['','不绑定'],...state.layouts.map(l=>[l.id,l.name])],binding)}
-          ${btn('保存绑定','bind','','',disabled(!state.desktopId))}</div>
-      </section>
-      <section class="card stack"><div class="between"><h2>跨设备同步</h2>${go('设置同步目录','settings','','quiet slim')}</div>
-        ${state.prefs.sync_folder?`<div class="path">${esc(state.prefs.sync_folder)}</div>
-          <p>命名布局会写入独立版本，其他设备的记录由你选择导入。</p><div>${btn('查看共享版本','remote')}</div><div id="remote-files"></div>`:
-          '<p>尚未开启。可使用本机云盘客户端或两台电脑都能访问的共享目录。</p>'}
-      </section>
-      <details class="card"><summary>布局时间线 · ${state.timeline.length} / 40</summary>
-        <p>记录每次变更之前的布局，按时间从近到远排列。</p><div>${layoutRows(state.timeline,true)}</div>
-      </details>
+      ${state.undo||state.timeline.length?`<details class="card" id="history"><summary>操作与恢复</summary>
+        ${state.undo?`<div class="between"><span>${esc(state.undo)}</span>${btn('撤销上一步','undo','','slim','','undo')}</div>`:''}
+        ${state.timeline.length?`<p>历史版本只恢复布局和文件引用。</p><div>${layoutRows(state.timeline,true)}</div>`:''}
+      </details>`:''}
+      <details class="card" id="layout-more"><summary>导入、同步与虚拟桌面</summary><div class="stack">
+        <div class="row">${btn('导入布局','importLayout')}${btn('导出当前','exportLayout')}</div>
+        <div class="section stack tight"><h3>虚拟桌面</h3>
+          ${state.desktopId?`<div class="row nowrap">${select('binding',[['','不绑定'],...state.layouts.map(l=>[l.id,l.name])],binding)}
+          ${btn('保存绑定','bind')}</div>`:'<p>暂时无法识别当前桌面。</p>'}
+        </div>
+        <div class="section stack tight"><div class="between"><h3>跨设备同步</h3>${go('设置目录','settings','sources','quiet slim')}</div>
+          ${state.prefs.sync_folder?`<div class="path">${esc(state.prefs.sync_folder)}</div>
+            <div>${btn('查看共享版本','remote')}</div><div id="remote-files"></div>`:''}</div>
+      </div></details>
     </div>`;
 }
 function remoteFiles(files) {
   if (!$('remote-files')) return;
   $('remote-files').innerHTML = files.length ? files.map(v=>`<div class="entry"><div class="grow"><h3>${esc(v.name)}</h3>
-    <p>${esc(date(v.saved))} · ${v.count} 个面板</p><div class="path">${esc(v.file)}</div></div>${btn('导入版本','pull',v.index)}</div>`).join('') :
+    <p>${esc(date(v.saved))} · ${v.count} 项</p><div class="path">${esc(v.file)}</div></div>${btn('导入版本','pull',v.index)}</div>`).join('') :
     empty('共享目录中没有可用版本。');
 }
 
@@ -444,22 +456,16 @@ function rulesPage() {
       <div class="actions">${btn('↑','upRule',r.id,'quiet slim',disabled(i===0))}${btn('↓','downRule',r.id,'quiet slim',disabled(i===state.rules.length-1))}
         ${btn(r.enabled?'停用':'启用','ruleToggle',r.id,'slim')}${go('编辑','rule',r.id,'slim')}${btn('删除','deleteRule',r.id,'quiet slim')}</div>
     </div>`).join('');
-  return head('整理规则','预览桌面文件的归类结果，再决定是否开启自动整理。',go('新建规则','rule','','primary','plus')) +
+  return head('整理规则','',go('返回设置','settings')+go('新建规则','rule','','primary','plus')) +
     `<div class="stack">
-      <section class="card stack">
-        <div class="between"><h2>新文件自动整理</h2><span class="chip">${state.automatic?'运行中':'已暂停'}</span></div>
-        <p>所有条件同时满足时规则生效。多条规则命中、真实移动和需确认的项目会进入待确认列表。</p>
-        <div class="row">${btn('预览规则','rulesPreview','','primary')}${state.automatic?btn('暂停整理','pauseRules'):''}
-          ${btn('待确认 · '+state.pending,'pending')}</div>
-      </section>
-      <section class="card between suggestion">
-        <div class="grow"><h2>本地分类建议</h2>
-          <p>根据文件名、扩展名和你已有的分类推荐面板，不读取文件正文。勾选并确认后只添加引用。</p>
-        </div>
-        ${btn('查看建议','suggest','','','','collect')}
-      </section>
+      ${state.pending?`<div class="notice between"><span>${state.pending} 项需要确认</span>${btn('查看','pending','','slim')}</div>`:''}
+      ${state.rules.length?`<section class="card stack">
+        <div class="between"><h2>自动整理</h2><span class="chip">${state.automatic?'运行中':'已暂停'}</span></div>
+        <p>预览后可开启。移动原文件或有冲突时需要确认。</p>
+        <div class="row">${btn('预览规则','rulesPreview')}${state.automatic?btn('暂停整理','pauseRules'):''}</div>
+      </section>`:''}
       <section class="card stack"><div class="between"><h2>我的规则</h2><div class="actions">
-        ${btn('导入','importRules','','slim')}${btn('导出','exportRules','','slim')}</div></div>
+        ${btn('导入','importRules','','slim')}${state.rules.length?btn('导出','exportRules','','slim'):''}</div></div>
         <div>${rules || empty('例如，把新出现的 .lnk 快捷方式放入常用软件。')}</div>
       </section>
     </div>`;
@@ -496,7 +502,7 @@ function ruleEditor() {
         </details>
       </section>
       <section class="card stack"><h2>满足时执行</h2>${field('操作',select('rule-action',Object.entries(kinds),r.action))}
-        <div id="virtual-target">${field('虚拟面板',select('target_panel_id',dests,r.target_panel_id))}</div>
+        <div id="virtual-target">${field('文件分区',select('target_panel_id',dests,r.target_panel_id))}</div>
         <div id="real-target" class="stack tight"><div class="row nowrap">${input('target_path',r.target_path,'选择实际目录')}${btn('浏览…','folder','target_path')}</div>
           ${note('真实文件移动始终需要确认。',true)}</div>
         <div id="tag-target">${field('标签',input('r-tag',r.tag,'例如，待审核'))}</div>
@@ -523,13 +529,55 @@ function saveRule() {
   post('saveRule',{rule});
 }
 
+function organizePage(plans) {
+  const hidden = state.hidden || data.hiddenOrganizedPanels>0;
+  const showIcons = !state.prefs.hide_managed;
+  const back = go('我的桌面','panels');
+  if (!state.panels.some(virtual)) return head('快速收纳','',back) + go('新建文件分区','new','','primary','plus');
+  if (state.scanned===false) return head('快速收纳','',back) + '<section class="card organize-result" role="status"><progress></progress>正在读取桌面…</section>';
+  if (!plans.length) {
+    const count = data.organizedCount;
+    if (state.restoring) return head('快速收纳') + `<section class="card organize-result" role="status">
+      <progress></progress>${btn('正在恢复收纳…','restoreOrganized','','primary','disabled')}</section>`;
+    const recovery = count>0 && (hidden || showIcons || state.maskProblem);
+    const status = count ? `已收纳 ${count} 项` : '暂无可收纳的文件';
+    const hint = state.maskProblem || (hidden?'显示分区，隐藏已收纳的原图标。文件位置不变。':'隐藏已收纳的原图标，文件位置不变。');
+    return head('快速收纳') + `<section class="card organize-result">
+      <div class="result-icon">${icon(recovery?'eye':'check')}</div><h2>${status}</h2>
+      ${recovery?`<p>${esc(hint)}</p>${btn('恢复收纳','restoreOrganized','','primary')}`:
+        btn('完成','close','','primary')}
+    </section>`;
+  }
+  const panels = state.panels.filter(virtual).map(p=>['panel:'+p.id,p.title]);
+  const items = plans.map((r,i)=>{
+    const name = r.source.split(/[\\/]/).pop().replace(/(.+)\.(lnk|url|appref-ms)$/i,'$1');
+    return `<article class="organize-item">
+      <label class="choice grow" title="${esc(r.source)}"><input type="checkbox" id="choose-${i}" class="plan-choice" checked>
+        <span class="ell">${esc(name)}</span></label>
+      <select id="decision-${i}" aria-label="${esc(name)} 的目标分区">${options(panels,'panel:'+r.panel)}</select>
+    </article>`;
+  }).join('');
+  return head('快速收纳',`${plans.length} 个新项目，保留原文件位置。`,back) +
+    `<div class="stack">
+      ${maskStatus()}
+      <section class="card organize-list">
+        <div class="between"><label class="choice"><input type="checkbox" id="all-files" checked>全选</label><small>收纳到</small></div>
+        ${items}
+      </section>
+      <div class="sticky stack tight">
+        ${showIcons?check('hide-after','隐藏已收纳的原图标',false):''}
+        <div class="between"><small id="summary"></small><div class="actions">${btn('取消','close')}${btn('确认收纳','apply','','primary','id="apply"')}</div></div>
+      </div>
+    </div>`;
+}
 function previewPage() {
   const plans = data.plans || [];
+  if (data.kind==='organize') return organizePage(plans);
   const conflicts = plans.filter(r=>r.conflict).length;
   const disk = plans.filter(r=>['move','copy','delete','rename'].includes(r.action)).length;
   const hasRules = data.kind==='rules' && state.rules.some(r=>r.enabled);
-  const allowTargets = ['rules','pending','suggest','organize'].includes(data.kind);
-  const panels = state.panels.filter(virtual).map(p=>['panel:'+p.id,'引用到 '+p.title]);
+  const allowTargets = ['rules','pending'].includes(data.kind);
+  const panels = state.panels.filter(virtual).map(p=>['panel:'+p.id,'收纳到 '+p.title]);
   const items = plans.map((r,i)=>{
     const choices = r.conflict ? [['skip','跳过'],['rename','自动改名'],['replace','覆盖并保留原件']] : [['apply',actions[r.action] || '应用'],['skip','跳过']];
     if (allowTargets) choices.push(...panels);
@@ -539,27 +587,23 @@ function previewPage() {
     return `<article class="card tight preview ${r.conflict?'conflict':''}">
       <input type="checkbox" id="choose-${i}" class="plan-choice" aria-label="选择第 ${i+1} 项"${checked(auto)}>
       <div class="grow"><label for="choose-${i}"><span class="chip ${r.conflict||r.review?'amber':''}">${esc(badge)}</span>
-        <small>${esc(r.reason)} ${r.score!=null?` · 相对得分 ${r.score}%`:''}</small></label>
+        <small>${esc(r.reason)}</small></label>
         <div class="path">${esc(r.source)}</div><div class="path">↳ ${esc(actions[r.action])} · ${esc(r.target)}</div>
       </div>
       <div class="stack tight">${select('decision-'+i,choices,r.conflict?'skip':'apply')}</div>
     </article>`;
   }).join('');
-  const help = data.kind==='organize' ? '只为尚未收纳的项目建立引用，保留原文件。软件、近期文档和压缩资料各自归类，其他项目进入收件箱。可在每行更换面板。' :
-    data.kind==='suggest' ? '按文件名和扩展名推算，分数仅表示各面板的相对匹配程度。勾选并确认后，原文件仍留在原处。' :
-    data.kind==='pending'?'可改为引用到指定面板，或将项目移出待确认列表。':'仅执行勾选的项目。目标已存在时，默认跳过。';
-  const emptyHint = data.kind==='rules' ? (hasRules?'目前桌面上没有命中的文件。':'请先新建或启用一条规则。') :
-    data.kind==='pending'?'没有待确认的文件。':data.kind==='organize'?'当前可见的桌面项目都已收纳。':'暂无建议。可以先手动把几份同类文件放进面板。';
-  const cancel = data.kind==='organize' ? go('返回面板','panels') : allowTargets ? go('返回规则','rules') : btn('取消','close');
-  return head(data.label,`共 ${plans.length} 项，${disk} 项涉及实际文件，${conflicts} 项冲突`,cancel) +
-    `<div class="stack">${note(help,conflicts>0)}
-      <div class="between"><div class="row">${plans.length?btn('全选无冲突项','selectPlans','','slim')+btn('全不选','clearPlans','','slim'):''}</div>
-      ${data.kind==='pending' && plans.length?btn('清空待确认','clearPending','','quiet slim'):''}</div>
+  const emptyHint = data.kind==='rules' ? (hasRules?'没有匹配的文件。':'请先启用一条规则。') : '没有待确认的文件。';
+  const hint = [plans.length?`共 ${plans.length} 项`:'',disk?`${disk} 项涉及实际文件`:'',conflicts?`${conflicts} 项冲突，默认跳过`:''].filter(Boolean).join(' · ');
+  return head(data.label,hint,allowTargets?go('返回规则','rules'):'') +
+    `<div class="stack">
+      ${plans.length?`<div class="between"><div class="row">${btn('全选无冲突项','selectPlans','','slim')+btn('全不选','clearPlans','','slim')}</div>
+      ${data.kind==='pending'?btn('清空待确认','clearPending','','quiet slim'):''}</div>`:''}
       ${items || empty(emptyHint)}
-      <div class="sticky stack tight">
-        ${hasRules?check('auto-rules','开启新文件自动整理，仅自动添加引用、标签或标记待确认',state.automatic):''}
+      ${plans.length||hasRules?`<div class="sticky stack tight">
+        ${hasRules?check('auto-rules','自动整理新文件，移动原件前询问',state.automatic):''}
         <div class="between"><small id="summary"></small><div class="actions">${btn('取消','close')}${btn('确认应用','apply','','primary','id="apply"')}</div></div>
-      </div>
+      </div>`:''}
     </div>`;
 }
 function choices() {
@@ -573,8 +617,13 @@ function choices() {
   return out;
 }
 function planSummary() {
-  const list = choices();
-  $('summary').textContent = `本次将执行 ${list.length} 项`;
+  if (!$('apply')) return;
+  const list = choices(), allFiles=$('all-files');
+  if (allFiles) {
+    allFiles.checked = list.length===data.plans.length;
+    allFiles.indeterminate = list.length>0 && list.length<data.plans.length;
+  }
+  $('summary').textContent = `已选 ${list.length} 项`;
   $('apply').disabled = list.length===0 && !on('auto-rules');
 }
 function searchPage() {
@@ -592,17 +641,17 @@ function renderHits(msg) {
   const last = hits[cursor];
   hits = msg.hits;
   cursor = last ? Math.max(0,hits.findIndex(h=>h.path===last.path && h.panel===last.panel)) : 0;
-  $('hit-count').textContent = (active?'面板内':'全部来源')+' · '+hits.length+' 项'+(msg.warning?' · '+msg.warning:'');
+  $('hit-count').textContent = (active?'分区内':'全部来源')+' · '+hits.length+' 项'+(msg.warning?' · '+msg.warning:'');
   $('results').innerHTML = hits.map((h,i)=>{
-    const parts = h.title.split('.');
-    const ext = !h.path?'面板':h.detail==='文件夹'?'目录':parts.length>1?parts.pop().slice(0,4).toUpperCase():'文件';
+    const parts = (h.path || h.title).split(/[\\/]/).pop().split('.');
+    const ext = !h.path?'桌面':h.detail==='文件夹'?'目录':parts.length>1?parts.pop().slice(0,4).toUpperCase():'文件';
     const kind=!h.path?'panel':h.detail==='文件夹'?'folder':/^(DOCX?|RTF)$/.test(ext)?'word':/^(XLSX?|CSV)$/.test(ext)?'sheet':
       /^(PPTX?|PDF)$/.test(ext)?'slide':/^(JPG|JPEG|PNG|GIF|WEBP)$/.test(ext)?'image':'';
     return `<div class="hit" role="option" data-hit="${i}">
       <div class="tile ${kind}">${kind==='panel'?icon('panels'):kind==='folder'?icon('folder'):esc(ext)}</div><div class="grow">
         <div class="ell">${esc(h.title)}</div><small class="ell">${esc(h.subtitle)} · ${esc(h.detail)}</small></div>
       ${h.path?btn(h.favorite?'★':'☆','favorite',i,h.favorite?'selected':'quiet','title="收藏或取消收藏"') +
-        btn(h.pinned?'已固定':'固定','pin',i,h.pinned?'selected':'quiet','title="固定在所属虚拟面板或收件箱"'):''}
+        btn(h.pinned?'已固定':'固定','pin',i,h.pinned?'selected':'quiet','title="固定在所属分区或收件箱"'):''}
     </div>`;
   }).join('') || empty(active?'没有匹配的文件，试试其他名称或标签。':'没有找到匹配项目。');
   selectHit(cursor);
@@ -633,18 +682,17 @@ function editTextPage() {
 }
 function sendPage() {
   const targets = state.panels.filter(p=>!p.widget);
-  return head('发送到桌面分区',`已选择 ${data.paths.length} 项。选择虚拟面板可保留原路径。`,btn('取消','close')) +
+  return head('发送到桌面分区',`已选择 ${data.paths.length} 项。`,btn('取消','close')) +
     `<div class="stack"><div class="card tight path" style="overflow:auto;max-height:130px">${esc(data.paths.join('\n'))}</div>
-      ${check('send-copy','发送到真实目录时复制文件，保留原件',true)}
+      ${check('send-copy','发送到文件夹时复制文件，保留原件',true)}
       <div class="grid">${targets.map(p=>`<button class="card" data-act="receive" data-id="${esc(p.id)}">
       <i class="dot" style="background:${hex(p.color || state.look.accent)}"></i><span class="ell">${esc(p.title)}</span>
-      <small>${p.real_folder?'先预览':'仅引用'}</small></button>`).join('') || empty('请先在托盘菜单中新建文件面板。')}</div>
+      <small>${p.real_folder?'先预览':'仅引用'}</small></button>`).join('') || empty('请先新建文件分区。')}</div>
     </div>`;
 }
 
 function widgetsPage() {
-  return head('组件中心',`${Object.keys(catalog).length} 种内置组件。卡片为样式预览，添加后可单独设置。`,
-    go('布局模板','layouts','','','layouts')+btn('应用留白桌面','template','studio','primary','','studio')) +
+  return head('组件中心') +
     `<div class="stack catalog">${catalogPage()}
       <section id="script-catalog" class="card stack"><div class="between"><h2>本地脚本组件</h2>${btn('导入脚本包','pluginInstall')}</div>
         ${note('只安装可信脚本。脚本在 Web Worker 中执行，接收本机时间并返回纯文本。页面不提供系统命令或文件读取接口。',true)}
@@ -652,11 +700,8 @@ function widgetsPage() {
           <div class="grow"><h3>${esc(p.name)}</h3><p>${esc(p.id)} · ${p.enabled?'已启用':'已停用'}</p></div><div class="actions">
           ${btn('查看源码','pluginSource',p.id,'slim')}${btn(p.enabled?'停用':'启用','pluginEnable',p.id,'slim')}
           ${go('添加到桌面','new','plugin:'+p.id,'slim')}${btn('移除','pluginDelete',p.id,'quiet slim')}</div></div>`).join('') || empty('还没有导入脚本包。')}</div>
-        <details><summary>脚本包格式</summary>
-          <p>保存为 UTF-8 JSON。source 是函数体，now 是本地 Unix 时间戳，单位为毫秒。</p>
-          <pre>${esc(JSON.stringify({id:'weekday',name:'今天星期几',source:"return new Date(now).toLocaleDateString('zh-CN', { weekday: 'long' })"},null,2))}</pre>
-        </details>
-      </section></div>`;
+      </section>
+    </div>`;
 }
 function updatePanel() {
   const u=state.update;
@@ -665,100 +710,81 @@ function updatePanel() {
   const action=ready?btn('重启安装','installUpdate','','primary slim'):
     available && u.installed && !busy?btn('下载更新','downloadUpdate','','primary slim'):'';
   const status=checking?'正在连接 GitHub…':downloading?'正在下载并校验更新包…':u.message ||
-    (u.checked?'最近检查于 '+date(u.checked):'可在这里检查 GitHub 上的正式版本。');
+    (u.checked?'上次检查 · '+date(u.checked):'');
   return `<div class="between"><div class="row">
       <span class="release-logo logo" aria-hidden="true"><b></b><b></b><b></b></span>
       <div><h2>桌面整理器 <span class="release-version">v${esc(u.version)}</span></h2>
       <small>Windows x64 · ${u.installed?'安装版':'独立运行'}</small></div>
     </div><div class="actions">${btn('发布页 ↗','releases','','quiet slim')}
         ${btn(checking?'检查中…':'检查更新','checkUpdate','','slim',disabled(busy))}${action}</div></div>
-    <p role="status">${esc(status)}</p>
+    ${status?`<p role="status">${esc(status)}</p>`:''}
     ${downloading?`<div class="release-progress"><progress value="${u.progress}" max="100" aria-label="下载进度"></progress><span>${u.progress}%</span></div>`:''}
     ${available?`<div class="release-info"><strong>v${esc(u.latest)} · ${(u.bytes/1048576).toFixed(1)} MB</strong>
         <small> · 清单已验签</small>${u.notes?`<p>${esc(u.notes)}</p>`:''}</div>`:''}
-    ${u.installed?switcher('auto_update','自动检查更新','每天从 GitHub 检查一次正式版，下载和重启安装都由你确认。'):
-      '<p>当前为独立运行模式。通过发布页的 Setup.exe 安装后，可开启自动检查并在这里升级。</p>'}`;
+    ${u.installed?`${switcher('auto_update','自动检查更新','每天检查一次，下载和安装前询问。')}
+      <div class="actions">${btn('打开安装目录','openInstallDir','','slim')}${btn('创建桌面快捷方式','desktopShortcut','','slim')}</div>`:''}`;
 }
 function settingsPage() {
-  function folder(key,title,desc) {
+  function source(key, title, desc) {
+    const app = key==='everything_exe', path = state.prefs[key];
     return `<div class="stack tight"><div class="between"><h3>${title}</h3>
-      <div class="actions">${state.prefs[key]?btn('停用','clearPref',key,'quiet slim'):''}${btn('选择目录…','pickPref',key,'slim')}</div>
-      </div><p>${desc}</p><div class="path">${esc(state.prefs[key] || '未开启')}</div></div>`;
+      <div class="actions">${path?btn('停用','clearPref',key,'quiet slim'):''}${btn(app?'选择程序':'选择目录','pickPref',key,'slim')}</div>
+      </div><p>${desc}</p>${path?`<div class="path">${esc(path)}</div>`:''}</div>`;
   }
-  return head('系统与隐私','基础功能离线运行。以下系统集成仅对当前 Windows 用户生效。') +
+  return head('设置','',go('快捷键','help','','quiet','help')) +
     `<div class="stack">
-      <section class="card stack" id="release-panel" aria-label="版本与更新">${updatePanel()}</section>
+      ${state.recovery?`<div class="notice warn between">上次文件操作未完成，自动整理已暂停。${btn('查看恢复记录','recover','','slim')}</div>`:''}
+      ${state.unavailable.length?note('暂不可用 · '+state.unavailable.join(' / '),true):''}
       <section class="card stack">
-        ${switcher('startup','登录时启动','使用当前应用所在位置注册开机启动。')}
-        ${switcher('explorer','资源管理器右键菜单','在文件和文件夹的菜单添加“发送到桌面分区”。Windows 11 可在“显示更多选项”中查找。')}
-        ${switcher('hide_managed','临时隐藏已收纳的桌面图标','只处理可以唯一识别的图标，隐藏全部面板或退出时恢复。')}
-        ${switcher('double_click_hide','双击空白桌面切换显示','仅检查落在原生桌面上的鼠标左键。')}
-        ${switcher('widget_menu','桌面右键添加组件','向桌面空白处的菜单添加入口。Windows 11 可能在“显示更多选项”中。')}
+        ${switcher('startup','开机启动')}
+        ${switcher('hide_managed','隐藏已收纳的桌面图标','隐藏分区或退出时恢复原图标。')}
+        ${maskStatus()}
+        ${switcher('double_click_hide','双击桌面空白处隐藏或显示分区和组件')}
+        <div class="between"><strong>自动整理</strong>${go(state.pending?`查看规则 · ${state.pending} 项待确认`:'整理规则','rules','','slim')}</div>
+      </section>
+      <details class="card" id="desktop-settings"><summary>桌面与右键菜单</summary><div class="stack">
+        ${switcher('native_menu','使用系统文件右键菜单','第三方扩展可能联网。关闭后使用精简菜单。')}
+        ${switcher('explorer','文件右键添加「发送到桌面分区」')}
+        ${switcher('widget_menu','桌面右键添加「添加组件」')}
         <label class="field"><span class="between">吸附距离 <output id="snap-value">${state.prefs.snap_distance} px</output></span>
           <input type="range" min="0" max="40" value="${state.prefs.snap_distance}" id="snap"></label>
-      </section>
-      <section class="card stack"><h2>组件与隐私</h2>
-        ${switcher('weather','联网天气','只使用手动选择的城市或坐标，向 Open-Meteo 查询天气和空气质量。本机保留预报缓存。')}
-        ${switcher('clipboard','允许剪贴板组件显示文本','展开时读取当前文本，默认预览前 512 个 UTF-16 单元。请留意屏幕共享时的隐私。')}
-        ${switcher('clipboard_history','暂存剪贴板历史和收藏','最近 30 条文本，仅在内存，退出或关闭权限会清空。启用后同时允许读取当前文本。')}
-        ${switcher('usage','统计应用使用时长','工作统计组件展开时，按前台进程文件名统计活跃时间，保留最近 31 个记录日。')}
-        ${switcher('windows_recent','允许显示 Windows 最近访问','只有选择这个来源并展开最近文件组件时才读取，列表仅保存在内存中。')}
-        <div class="row">${btn('清空组件剪贴板','clearClips','','slim')}${btn('清空使用时长','clearUsage','','slim')}
+      </div></details>
+      <details class="card" id="privacy"><summary>组件权限与隐私</summary><div class="stack">
+        ${switcher('weather','联网天气','向 Open-Meteo 查询所选城市或坐标，预报缓存到本机。')}
+        ${switcher('clipboard','显示剪贴板文本','组件展开时可见，屏幕共享时请留意。')}
+        ${switcher('clipboard_history','保留剪贴板历史和收藏','同时允许读取剪贴板。最近 30 条文本仅存在内存中，退出或关闭后清空。')}
+        ${switcher('usage','统计应用使用时长','按前台进程名统计，保留最近 31 个记录日。')}
+        ${switcher('windows_recent','显示 Windows 最近访问','仅在展开对应组件时读取，不写入配置。')}
+        <div class="row">${btn('清空剪贴板记录','clearClips','','slim')}${btn('清空使用时长','clearUsage','','slim')}
           ${btn('关闭天气并清空缓存','clearWeather','','slim')}</div>
-      </section>
-      <section class="card stack"><h2>可选数据来源</h2>
-        ${folder('index_folder','Windows Search','仅在指定目录内查询 Windows 已建立的索引。停用后仍可搜索桌面、应用和面板。')}
-        <div class="section stack tight"><div class="between"><h3>Everything 全盘搜索</h3><div class="actions">
-          ${state.prefs.everything_exe?btn('停用','clearPref','everything_exe','quiet slim'):''}${btn('选择程序…','pickPref','everything_exe','slim')}</div></div>
-          <p>选择本机已安装的 Everything.exe。全局搜索时点 Everything 或按 Alt + Enter，在它的窗口查看结果。仅主动调用时传入关键词。</p>
-          <div class="path">${esc(state.prefs.everything_exe || '未开启')}</div></div>
-        <div class="section">${folder('sync_folder','跨设备布局目录','布局包含文件路径、便签、日程、组件城市和启动参数，请使用可信目录并避免保存敏感参数。')}</div>
-      </section>
-      <section class="card stack"><h2>本机数据与恢复</h2>
-        <div class="stack tight"><div class="between"><h3>配置与布局</h3>${btn('打开配置目录','openConfig','','slim')}</div>
-          <div class="path">${esc(state.folder)}</div><p>面板、便签、路径及历史以明文 JSON 保存。配置保留上一次备份。</p></div>
-        <div class="section stack tight"><div class="between"><h3>缓存、操作记录与恢复副本</h3>${btn('打开本机目录','openLocal','','slim')}</div>
-          <div class="path">${esc(state.localFolder)}</div><p>恢复区可能包含实际文件。其他盘的副本会保存在相关目录下的 .RustDesktopOrganizer-Recovery，仍需撤销时请勿清理。</p></div>
-        ${state.recovery?note('发现未完成的文件操作，自动整理已暂停。请先查看恢复记录。',true)+btn('恢复未完成操作','recover','','primary'):''}
-        ${state.unavailable.length?note('不可用的入口 · '+state.unavailable.join(' / '),true):''}
+      </div></details>
+      <details class="card" id="sources"><summary>搜索与同步</summary><div class="stack">
+        ${source('index_folder','Windows Search','在选定目录内查询系统索引。')}
+        ${source('everything_exe','Everything','按 Alt + Enter 将关键词传给本机 Everything。')}
+        ${source('sync_folder','布局同步目录','布局含文件路径、便签、日程、城市和启动参数，请使用可信目录。')}
+      </div></details>
+      <details class="card" id="data-options"><summary>本机数据与恢复</summary><div class="stack">
+        <div class="stack tight"><div class="between"><h3>配置与布局</h3>${btn('打开目录','openConfig','','slim')}</div>
+          <div class="path">${esc(state.folder)}</div><p>文件路径、便签和历史记录以明文保存，保留上一次备份。</p></div>
+        <div class="stack tight"><div class="between"><h3>缓存与恢复副本</h3>${btn('打开目录','openLocal','','slim')}</div>
+          <div class="path">${esc(state.localFolder)}</div><p>恢复区包含原文件。其他盘的副本保存在对应的 .RustDesktopOrganizer-Recovery，请勿随意清理。</p></div>
         ${state.notice?note(state.notice):''}
-      </section>
+      </div></details>
+      <details class="card" id="version"><summary>版本与更新</summary><div class="stack" id="release-panel">${updatePanel()}</div></details>
     </div>`;
 }
 function helpPage() {
   const keys = [
-    ['Ctrl + Alt + Space','打开全局搜索'],['Ctrl + Alt + H','隐藏或显示面板'],['Ctrl + Alt + N','新建面板'],['Ctrl + Alt + Z','撤销上一步'],
-    ['Ctrl + F','筛选当前面板'],['Ctrl + Tab','切换同组面板'],['Enter / Ctrl + Enter','打开文件 / 打开所在位置'],
+    ['Ctrl + Alt + Space','搜索'],['Ctrl + Alt + H','隐藏或显示分区和组件'],['Ctrl + Alt + N','新建文件分区'],
+    ['Ctrl + F','筛选当前分区'],['Ctrl + Tab','切换同组项目'],['Enter / Ctrl + Enter','打开文件 / 打开所在位置'],
     ['Ctrl + A / C / X / V','全选、复制、剪切、粘贴'],['Ctrl / Shift + 单击','多选或连续选择'],['F2 / F5','重命名 / 重新读取文件'],
-    ['Ctrl + Shift + C','复制所选文件的完整路径'],['Ctrl + S','保存当前面板设置'],['Alt + Enter','全局搜索中用已配置的 Everything 继续查找'],
-    ['Delete','虚拟面板移除引用，真实目录预览删除'],['Backspace','返回上一级目录'],['Esc','取消拖动、清除筛选或关闭当前窗口'],
+    ['Ctrl + Shift + C','复制所选文件的完整路径'],['Ctrl + S','保存当前设置'],['Alt + Enter','全局搜索中用已配置的 Everything 继续查找'],
+    ['Delete','文件分区移除引用，实际文件夹预览删除'],['Backspace','返回上一级目录'],['Esc','取消拖动、清除筛选或关闭当前窗口'],
     ['Enter','打开当前组件的设置'],['空格','切换音乐播放或番茄钟计时'],
     ['← / →','切歌、切换月份或翻看照片与壁纸预览'],
   ];
-  return head('操作指南','桌面保留日常使用的入口，其他内容可以通过搜索找到。') +
-    `<div class="stack">
-      <section class="card stack"><h2>从桌面开始</h2>
-        <p>把桌面上的文件拖到收件箱。双击使用默认程序打开，右键可固定、打标签或重新定位。拖回桌面可移除引用，其他目录的文件会先预览复制。</p>
-        <p>双击标题栏折叠，按住 Shift 拖动暂时关闭吸附。右键标题栏可以对齐到屏幕或选择尺寸，在面板管理中可拖动预览图或输入坐标。合组后点击标签切换，堆叠时点击标题栏的叠层图标。</p>
-        <p>真实目录支持进入子文件夹，按住 Ctrl 拖入可复制。文件名冲突时可选择跳过、保留两份或确认覆盖。</p>
-      </section>
-      <section class="card stack">
-        <div class="between"><h2>桌面组件</h2>${go('打开组件中心','widgets','','slim')}</div>
-        <p>搜索组件，点“添加”选择尺寸和屏幕。点名称旁的数量查看同类组件。进入“已添加”可修改、停用或移除。</p>
-        <p>在“主题与外观”中切换工作区配色会自动保存。调整桌面面板时，点“保存外观”后保留当前预览。</p>
-        <p>点音乐封面切换大小，点日历日期安排提醒。拖入程序可添加到快捷启动，多个启动项填写相同组名就能一起启动。</p>
-        <p>天气、剪贴板、前台统计和 Windows 最近访问需要在“系统与隐私”单独开启。壁纸轮换需先保存目录，再确认授权。</p>
-      </section><section class="card stack"><h2>键盘操作</h2><div>
-        ${keys.map(([key,desc])=>`<div class="entry between"><kbd>${key}</kbd><p>${desc}</p></div>`).join('')}
-      </div></section>
-      <section class="card stack"><h2>命令行</h2><p>在程序所在目录调用可执行文件，文件路径请使用绝对路径。</p>
-      <pre>desktop-organizer.exe --widgets
-desktop-organizer.exe --search "试卷"
-desktop-organizer.exe --add "收件箱" "D:\\资料\\试卷.pdf"
-desktop-organizer.exe --layout "默认布局"
-desktop-organizer.exe --set theme dark-glass
-desktop-organizer.exe --set opacity 182</pre></section>
-    </div>`;
+  return head('快捷键','',go('返回设置','settings')) +
+    `<section class="card">${keys.map(([key,desc])=>`<div class="entry between"><kbd>${key}</kbd><p>${desc}</p></div>`).join('')}</section>`;
 }
 
 const pages = {panels:panelsPage,new:newPage,theme:themePage,layouts:layoutsPage,rules:rulesPage,rule:ruleEditor,
@@ -766,15 +792,21 @@ const pages = {panels:panelsPage,new:newPage,theme:themePage,layouts:layoutsPage
 function render(keepPosition=false) {
   const main = $('main');
   const scroll = keepPosition ? main.scrollTop : 0;
+  const expanded = keepPosition ? all('details[id][open]',main).map(el=>el.id) : [];
   const compact = ['search','send','rename','tag'].includes(current);
   document.body.classList.toggle('compact',compact);
   renderNav();
   const body = (pages[current] || panelsPage)();
   main.innerHTML = compact ? body : `<div class="wrap">${body}</div>`;
+  for (const id of expanded) if ($(id)) $(id).open=true;
+  const section = !keepPosition && current==='settings' && ['privacy','sources','version'].includes(active) ? $(active) : null;
+  if (section) section.open=true;
+  if (!keepPosition && current==='settings' && state.update.latest) $('version').open=true;
   main.scrollTop = scroll;
-  if (current==='panels') { taskRows(); afterWidgetRender(); bindPlacement(); }
+  if (section) section.scrollIntoView({block:'nearest'});
+  if (current==='panels') { panelStatus(state.panels.find(p=>p.id===active)); taskRows(); afterWidgetRender(); bindPlacement(); }
   if (current==='widgets') filterCatalog();
-  if (current==='new') explainMode(false);
+  if (current==='new') explainMode();
   if (current==='rule') ruleFields();
   if (current==='preview') planSummary();
   if (current==='search') { $('query').focus(); $('query').select(); }
@@ -808,6 +840,7 @@ document.addEventListener('click',event=>{
   if (!act) return;
   if (widgetClick(act,id,b)) return;
   switch (act) {
+    case 'showDesktop': post('show',{value:true}); break;
     case 'dismiss': $('modal').close(); break;
     case 'folder': post('chooseFolder',{field:id}); break;
     case 'addTask': addTask(); break;
@@ -829,9 +862,13 @@ document.addEventListener('click',event=>{
     case 'selectPlans': case 'clearPlans':
       data.plans.forEach((p,i)=>$('choose-'+i).checked = act==='selectPlans' && !p.conflict && val('decision-'+i)!=='skip');
       planSummary(); break;
+    case 'restoreOrganized':
+      b.disabled=true;
+      post('restoreOrganized',{token:data.token});
+      break;
     case 'apply':
       b.disabled = true;
-      post('apply',{token:data.token,choices:choices(),auto:on('auto-rules')});
+      post('apply',{token:data.token,choices:choices(),auto:on('auto-rules'),hideManaged:on('hide-after')});
       setTimeout(()=>{if(current==='preview') planSummary();},900);
       break;
     case 'receive': post('receive',{id,copy:on('send-copy')}); break;
@@ -875,9 +912,10 @@ document.addEventListener('change',event=>{
   if (el.dataset.pref && !el.closest('#look-fields')) post('pref',{key:el.dataset.pref,value:el.checked});
   if (el.dataset.done!=null) { tasks[Number(el.dataset.done)].done=el.checked; taskProgress(); }
   if (el.id==='snap') post('pref',{key:'snap_distance',value:Number(el.value)});
-  if (el.id==='mode') explainMode(true);
+  if (el.id==='mode') explainMode();
   if (el.id==='rule-action') ruleFields();
   if (current==='preview') {
+    if (el.id==='all-files') all('.plan-choice').forEach(box=>box.checked=el.checked);
     if (el.id.startsWith('decision-')) $('choose-'+el.id.slice(9)).checked = el.value!=='skip';
     planSummary();
   }
@@ -988,9 +1026,21 @@ window.chrome.webview.addEventListener('message',event=>{
     case 'state':
       state=msg.state;
       if (current==='panels' && !state.panels.some(p=>p.id===active)) editDirty=false;
-      if (current==='panels' && editDirty && state.panels.some(p=>p.id===active)) renderNav();
+      if (current==='panels' && editDirty) {
+        renderNav();
+        $('restore-bar').hidden=!state.hidden;
+      }
+      else if (current==='preview' && data.kind==='organize' && !data.plans.length) render(true);
       else if (['panels','layouts','rules','settings','widgets','help'].includes(current)) render(true);
       else renderNav();
+      break;
+    case 'maskStatus':
+      state.maskProblem=msg.problem;
+      if (current==='preview' && data.kind==='organize' && !data.plans.length) render(true);
+      if ($('mask-status')) {
+        $('mask-status').hidden=!msg.problem;
+        $('mask-status').textContent=msg.problem || '';
+      }
       break;
     case 'counts':
       for (const item of msg.counts) {
@@ -998,11 +1048,15 @@ window.chrome.webview.addEventListener('message',event=>{
         if (p) Object.assign(p,item);
         const label=$(elementId('count',item.id));
         if (p && label) label.textContent=panelSummary(p);
+        if (item.id===active && current==='panels') panelStatus(p);
       }
       break;
     case 'update':
       state.update=msg.value;
-      if (current==='settings' && $('release-panel')) $('release-panel').innerHTML=updatePanel();
+      if (current==='settings' && $('release-panel')) {
+        $('release-panel').innerHTML=updatePanel();
+        if (state.update.latest) $('version').open=true;
+      }
       break;
     case 'workspaceMode':
       state.prefs.workspace_dark = msg.dark;
@@ -1019,7 +1073,11 @@ window.chrome.webview.addEventListener('message',event=>{
       break;
     case 'error':
       toast(msg.message,true);
-      if (current==='preview') planSummary();
+      if (current==='preview') {
+        const restore = document.querySelector('[data-act="restoreOrganized"]');
+        if (restore && !state.restoring) restore.disabled=false;
+        planSummary();
+      }
       if (current==='panels' && savingSeq>=0) { savingSeq=-1; markEdited(); }
       if (current==='settings') render(true);
       break;

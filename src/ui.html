@@ -11,25 +11,23 @@
 <body>
 <div id="shell">
   <aside>
-    <div class="brand"><i class="logo"><b></b><b></b><b></b></i><div>桌面整理器<small>我的工作区</small></div></div>
+    <div class="brand"><i class="logo" aria-hidden="true"><b></b><b></b><b></b></i>桌面整理器</div>
     <button class="search-link" data-page="search" aria-label="搜索文件和应用" aria-keyshortcuts="Control+Alt+Space">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
         <circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5" stroke-linecap="round"/>
       </svg>搜索<kbd>Ctrl Alt 空格</kbd>
     </button>
-    <nav id="nav" aria-label="工作区导航"></nav>
+    <nav id="nav" aria-label="导航"></nav>
     <div class="foot" id="foot"></div>
   </aside>
   <main id="main" tabindex="-1">
     <section class="card stack" id="workspace-loading" role="status">
-      <h2>正在打开工作区</h2>
-      <p id="workspace-status">正在载入本机面板和组件…</p>
+      <p id="workspace-status">正在加载桌面…</p>
     </section>
   </main>
 </div>
 <div id="toast" role="status" hidden></div>
-<div id="busy" role="status" hidden><div class="card stack"><h2 id="busy-title"></h2><progress></progress>
-  <p>正在保留操作记录。完成后将自动更新面板。</p></div></div>
+<div id="busy" role="status" hidden><div class="card stack"><h2 id="busy-title"></h2><progress></progress></div></div>
 <dialog id="modal"><div id="modal-body"></div><div class="actions"><button data-act="dismiss">关闭</button></div></dialog>
 <script>
 // 独立于主脚本注册，主脚本解析失败时也能报告出错位置。

@@ -1,4 +1,4 @@
-use crate::{app::App, file_ops::{self, Proposal}, layout, model::AppConfig, tray, window::{emit, Event}, AppResult};
+use crate::{app::App, file_ops::{self, PlanMode, Proposal}, layout, model::AppConfig, tray, window::{emit, Event}, AppResult};
 use serde_json::{json, Value};
 use std::{io, sync::mpsc, thread};
 use windows::Win32::{
@@ -7,7 +7,7 @@ use windows::Win32::{
 };
 
 enum Completion {
-    Plan { cut: Option<u32>, rules_page: bool, message: String },
+    Plan { cut: Option<u32>, mode: PlanMode, message: String },
     Undo,
 }
 
@@ -37,13 +37,15 @@ impl App {
         Ok(())
     }
 
-    pub fn start_plan(&mut self, plans: Vec<Proposal>, label: String, auto: Option<bool>, rules_page: bool, cut: Option<u32>) -> AppResult {
+    pub fn start_plan(&mut self, plans: Vec<Proposal>, label: String, mode: PlanMode, cut: Option<u32>) -> AppResult {
         let count = plans.len();
-        let disk = plans.iter().filter(|p| p.disk()).count();
-        let extra = if auto == Some(true) { " · 已开启新文件规则" } else { "" };
-        let message = format!("已处理 {count} 项，其中 {disk} 项涉及实际文件{extra}");
+        let message = match mode {
+            PlanMode::Organize { .. } => format!("已收纳 {count} 项"),
+            PlanMode::Rules(true) => format!("已处理 {count} 项，自动整理已开启"),
+            _ => format!("已处理 {count} 项"),
+        };
         let title = format!("正在处理 {count} 项 · {label}");
-        self.begin_job(&title, Completion::Plan { cut, rules_page, message }, move |cfg| file_ops::apply(cfg, &plans, &label, auto))
+        self.begin_job(&title, Completion::Plan { cut, mode, message }, move |cfg| file_ops::apply(cfg, &plans, &label, mode))
     }
 
     pub fn start_undo(&mut self) -> AppResult {
@@ -54,7 +56,10 @@ impl App {
     // 写入期间只有后台任务持有配置的可提交副本。UI 继续泵消息，不重放过时的点击或拖放。
     pub fn during_job(&mut self, event: Event) -> AppResult {
         match event {
-            Event::Message(hwnd, WM_TIMER, ..) if hwnd == self.host => self.poll_job()?,
+            Event::Message(hwnd, WM_TIMER, ..) if hwnd == self.host => {
+                self.poll_mask()?;
+                self.poll_job()?;
+            }
             Event::Message(hwnd, WM_SIZE | WM_MOVE | WM_DPICHANGED, ..) if self.web.as_ref().is_some_and(|web| web.hwnd == hwnd) => {
                 self.web.as_ref().unwrap().resize()?;
             }
@@ -62,6 +67,7 @@ impl App {
                 if let Some(web) = self.web.as_mut().filter(|web| web.hwnd == hwnd) { web.hide(); }
             }
             Event::Explorer | Event::Message(_, WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_POWERBROADCAST, ..) => {
+                self.mask.clear();
                 let deferred = &mut self.job.as_mut().unwrap().deferred;
                 if !deferred.iter().any(|e| matches!(e, Event::Explorer)) { deferred.push(Event::Explorer); }
             }
@@ -111,12 +117,14 @@ impl App {
         self.preview = None;
         self.look_preview = None;
         match job.finish {
-            Completion::Plan { cut, rules_page, message } => {
+            Completion::Plan { cut, mode, message } => {
                 self.finish_cut(cut);
-                let show_rules = rules_page && self.web.as_ref().is_some_and(|w| w.visible);
-                if !show_rules { self.hide_web()?; }
                 self.sync(false)?;
-                if show_rules { self.open_page("rules", "", Value::Null)?; }
+                if matches!(mode, PlanMode::Rules(_) | PlanMode::Pending) && self.web.as_ref().is_some_and(|w| w.visible) {
+                    self.open_page("rules", "", Value::Null)?;
+                } else {
+                    self.hide_web()?;
+                }
                 self.inform(&message);
             }
             Completion::Undo => {

@@ -148,14 +148,14 @@ pub fn save_as(owner: HWND, name: &str) -> WinResult<Option<PathBuf>> {
 pub struct Watches(Vec<(u32, Pidl)>);
 
 impl Watches {
-    pub fn reset(&mut self, hwnd: HWND, dirs: &[String], message: u32) {
+    pub fn reset(&mut self, hwnd: HWND, dirs: &[(String, u32)]) {
         self.clear();
-        for dir in dirs {
+        for (dir, message) in dirs {
             let Ok(pidl) = Pidl::parse(dir) else { continue };
             let entry = SHChangeNotifyEntry { pidl: pidl.0, fRecursive: false.into() };
             let flags = SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery;
             let events = SHCNE_CREATE | SHCNE_DELETE | SHCNE_RENAMEITEM | SHCNE_RENAMEFOLDER | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_UPDATEITEM | SHCNE_UPDATEDIR;
-            let id = unsafe { SHChangeNotifyRegister(hwnd, flags, events.0 as i32, message, 1, &entry) };
+            let id = unsafe { SHChangeNotifyRegister(hwnd, flags, events.0 as i32, *message, 1, &entry) };
             if id != 0 { self.0.push((id, pidl)); }
         }
     }

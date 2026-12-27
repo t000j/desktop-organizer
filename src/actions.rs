@@ -1,6 +1,6 @@
 use crate::{
     app::{App, Clipboard}, commands::{required, string, Preview}, config,
-    file_ops::{self, Action, Decision, Proposal, Row}, model::{key, new_id, valid_path},
+    file_ops::{self, Action, Decision, PlanMode, Proposal, Row}, model::{key, new_id, valid_path},
     rules, shell, transfer, window, AppResult,
 };
 use serde_json::{json, Value};
@@ -20,7 +20,26 @@ fn child(folder: &str, path: &str) -> bool {
 }
 
 impl App {
-    fn plan(&mut self, label: &str, kind: &str, mut plans: Vec<Proposal>, cut: Option<u32>) -> AppResult {
+    fn plan(&mut self, label: &str, kind: &str, plans: Vec<Proposal>, cut: Option<u32>) -> AppResult {
+        let data = self.preview_data(label, kind, plans, cut)?;
+        self.open_page("preview", "", data)
+    }
+
+    // 只刷新空的收纳页，不覆盖用户勾选的文件，也不把窗口从后台激活。
+    pub fn refresh_organize(&mut self, changed: bool) -> AppResult {
+        if self.page != "preview" || !self.preview.as_ref().is_some_and(|p| {
+            p.kind == "organize" && p.plans.is_empty() && (changed || p.revision != self.revision)
+        }) { return Ok(()); }
+        if !self.cfg.space.panels.iter().any(|p| p.virtual_files()) { return Ok(()); }
+        let plans = rules::organize(&self.cfg, &self.desktop)?;
+        if plans.is_empty() && self.preview.as_ref().is_some_and(|p| p.restoring.is_some() && p.revision == self.revision) {
+            return Ok(());
+        }
+        let data = self.preview_data("快速收纳桌面", "organize", plans, None)?;
+        self.send_page("", data)
+    }
+
+    fn preview_data(&mut self, label: &str, kind: &str, mut plans: Vec<Proposal>, cut: Option<u32>) -> AppResult<Value> {
         file_ops::detect_conflicts(&mut plans);
         let token = new_id("preview");
         let mut signatures = HashMap::new();
@@ -35,9 +54,14 @@ impl App {
                 row.expected_parent = parents.entry(parent).or_insert_with(|| file_ops::parent_identity(target).ok()).clone();
             }
         }
-        let data = json!({"token":token,"label":label,"kind":kind,"plans":plans});
-        self.preview = Some(Preview { token, label: label.into(), kind: kind.into(), plans, cut, signatures, revision: self.revision });
-        self.open_page("preview", "", data)
+        let mut data = json!({"token":token,"label":label,"kind":kind,"plans":plans});
+        if kind == "organize" && self.scanned && plans.is_empty() {
+            let (count, hidden) = rules::organized(&self.cfg, &self.desktop);
+            data["organizedCount"] = json!(count);
+            data["hiddenOrganizedPanels"] = json!(hidden.len());
+        }
+        self.preview = Some(Preview { token, label: label.into(), kind: kind.into(), plans, cut, signatures, revision: self.revision, restoring: None });
+        Ok(data)
     }
 
     fn commit_plan(&mut self, v: &Value) -> AppResult {
@@ -50,7 +74,7 @@ impl App {
         if plans.is_empty() && !auto { return Err("请至少选择一项操作".into()); }
         let dangerous = plans.iter().filter(|p| p.action == Action::Delete || p.conflict).count();
         if dangerous > 0 && !window::confirm(self.owner(),
-            &format!("其中 {dangerous} 项将删除实际文件或替换同名项目。\n原件会移入整理器恢复区，可在撤销记录中还原。\n确定继续吗？")) {
+            &format!("其中 {dangerous} 项将删除实际文件或替换同名项目。\n原件会移入恢复区，可在「桌面布局 → 操作与恢复」中还原。\n确定继续吗？")) {
             return Ok(());
         }
         for row in plans.iter_mut().filter(|p| p.disk()) {
@@ -67,9 +91,13 @@ impl App {
             row.expected_target = target;
         }
         let cut = preview.cut;
-        let rules_page = matches!(preview.kind.as_str(), "rules" | "pending" | "suggest");
-        let auto_setting = (preview.kind == "rules").then_some(auto);
-        self.start_plan(plans, preview.label.clone(), auto_setting, rules_page, cut)
+        let mode = match preview.kind.as_str() {
+            "organize" => PlanMode::Organize { hide_icons: v["hideManaged"] == true },
+            "rules" => PlanMode::Rules(auto),
+            "pending" => PlanMode::Pending,
+            _ => PlanMode::Files,
+        };
+        self.start_plan(plans, preview.label.clone(), mode, cut)
     }
 
     pub fn finish_cut(&mut self, sequence: Option<u32>) {
@@ -104,7 +132,7 @@ impl App {
         if p.real_folder.is_some() {
             return self.plan(if copy { "复制到真实目录" } else { "移动到真实目录" }, "files", plans, sequence);
         }
-        file_ops::apply(&mut self.cfg, &plans, "添加或转移引用", None)?;
+        file_ops::apply(&mut self.cfg, &plans, "添加或转移引用", PlanMode::Files)?;
         self.finish_cut(sequence);
         self.revision += 1;
         self.sync(false)
@@ -129,7 +157,7 @@ impl App {
         }
         if plans.is_empty() { return Ok(()); }
         if plans.iter().any(Proposal::disk) { return self.plan("复制到桌面", "files", plans, None); }
-        file_ops::apply(&mut self.cfg, &plans, "移回桌面", None)?;
+        file_ops::apply(&mut self.cfg, &plans, "移回桌面", PlanMode::Files)?;
         self.revision += 1;
         self.sync(false)
     }
@@ -211,18 +239,47 @@ impl App {
 
     pub fn file_command(&mut self, cmd: &str, id: &str, v: &Value) -> AppResult {
         match cmd {
-            "organize" | "rulesPreview" | "suggest" | "pending" => {
-                if !self.scanned && cmd != "pending" { return Err("正在读取桌面，请稍后再打开预览".into()); }
+            "organize" if !self.cfg.space.panels.iter().any(|p| p.virtual_files()) => return self.open_page("new", "", Value::Null),
+            "organize" | "rulesPreview" | "pending" => {
+                if !self.scanned && cmd == "rulesPreview" { return Err("正在读取桌面，请稍后再打开预览".into()); }
                 let (title, kind, plans) = match cmd {
+                    "organize" if !self.scanned => ("快速收纳桌面", "organize", Vec::new()),
                     "organize" => ("快速收纳桌面", "organize", rules::organize(&self.cfg, &self.desktop)?),
                     "rulesPreview" => {
                         rules::validate(&self.cfg.rules, &self.cfg)?;
                         ("规则预览", "rules", rules::preview(&self.cfg, &self.desktop))
                     }
-                    "suggest" => ("本地分类建议", "suggest", rules::suggest(&self.cfg, &self.desktop)),
                     _ => ("待确认项目", "pending", rules::pending(&self.cfg)),
                 };
+                if kind == "organize" && plans.is_empty() { self.mask.audit(); }
                 return self.plan(title, kind, plans, None);
+            }
+            "restoreOrganized" => {
+                let preview = self.preview.as_ref().filter(|p| p.kind == "organize" && p.plans.is_empty() && p.token == string(v, "token"))
+                    .ok_or("收纳结果已变化，请重新打开快速收纳")?;
+                if preview.restoring.is_some() { return Ok(()); }
+                let (count, hidden) = rules::organized(&self.cfg, &self.desktop);
+                if preview.revision != self.revision || count == 0 || !rules::organize(&self.cfg, &self.desktop)?.is_empty() {
+                    return self.file_command("organize", "", v);
+                }
+                if self.cfg.hidden || !hidden.is_empty() || !self.cfg.preferences.hide_managed {
+                    self.change("恢复收纳", false, |cfg| {
+                        cfg.hidden = false;
+                        cfg.preferences.hide_managed = true;
+                        for panel in &mut cfg.space.panels {
+                            if hidden.contains(&panel.id) { panel.hidden = false; }
+                        }
+                        Ok(())
+                    })?;
+                }
+                self.refresh_mask();
+                if !self.mask.enabled() { return self.hide_web(); }
+                self.mask.request();
+                if let Some(preview) = &mut self.preview {
+                    preview.revision = self.revision;
+                    preview.restoring = Some(std::time::Instant::now());
+                }
+                return self.push_state();
             }
             "clearPending" => {
                 if !window::confirm(self.owner(), "清空待确认列表？原始文件和面板引用都会保留。") { return Ok(()); }

@@ -126,7 +126,7 @@ impl Frame {
         let mut top = HEADER;
         let mut tabs = vec![];
         let mut end = w - 39;
-        if p.widget.is_none() {
+        if p.widget.is_none() && !p.collapsed {
             actions.push((Hit::Add, Rect::new(w - 71, 9, 30, 30)));
             actions.push((Hit::Search, Rect::new(w - 103, 9, 30, 30)));
             end = w - 103;

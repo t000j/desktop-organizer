@@ -51,7 +51,25 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=Cargo.toml");
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("desktop-organizer.ico");
     fs::write(&path, icon())?;
-    winresource::WindowsResource::new().set_language(0x0804).set_icon(&path.to_string_lossy())
+    let mut resource = winresource::WindowsResource::new();
+    resource.set_language(0x0804).set_icon(&path.to_string_lossy()).set("CompanyName", "t000j")
         .set("ProductName", "Rust 桌面整理器").set("FileDescription", "Rust 桌面整理器")
-        .set("CompanyName", "t000j").set("OriginalFilename", "desktop-organizer.exe").compile()
+        .set("OriginalFilename", "desktop-organizer.exe").compile_for("desktop-organizer")?;
+    if env::var_os("CARGO_FEATURE_INSTALLER").is_some() {
+        println!("cargo:rerun-if-changed=packaging/setup.rc");
+        println!("cargo:rerun-if-changed=packaging/setup.manifest");
+        println!("cargo:rerun-if-env-changed=ORGANIZER_SETUP_PAYLOAD");
+        let payload = path.with_file_name("setup.bin");
+        if let Some(source) = env::var_os("ORGANIZER_SETUP_PAYLOAD") {
+            println!("cargo:rerun-if-changed={}", source.to_string_lossy());
+            fs::copy(source, payload)?;
+        } else {
+            // 普通的全特性编译没有发布包，生成的向导只能提示使用 Pack.ps1。
+            fs::write(payload, [])?;
+        }
+        resource.set("FileDescription", "安装 Rust 桌面整理器").set("OriginalFilename", "Desktop-Organizer-Setup.exe")
+            .set_manifest_file("packaging/setup.manifest").add_toolkit_include(true)
+            .append_rc_content(include_str!("packaging/setup.rc")).compile_for("organizer-setup")?;
+    }
+    Ok(())
 }

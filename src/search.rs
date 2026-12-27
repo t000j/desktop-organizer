@@ -12,7 +12,7 @@ pub fn everything_path(input: &str) -> crate::AppResult<PathBuf> {
     let name_ok = |p: &Path| p.file_name().is_some_and(|v| v.eq_ignore_ascii_case("Everything.exe") || v.eq_ignore_ascii_case("Everything64.exe"));
     let path = Path::new(input);
     if !crate::gadgets::local(input) || !name_ok(path) { return Err("请选择本机的 Everything.exe 或 Everything64.exe".into()); }
-    let resolved = path.canonicalize().map_err(|_| "找不到 Everything，请在系统与隐私中重新选择程序")?;
+    let resolved = path.canonicalize().map_err(|_| "请在「设置 → 搜索与同步」重新选择 Everything")?;
     if !matches!(resolved.components().next(), Some(Component::Prefix(v)) if matches!(v.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_)))
         || !name_ok(&resolved) || !resolved.is_file() {
         return Err("Everything 路径无效，请重新选择本机程序".into());
@@ -57,9 +57,9 @@ pub fn search(cfg: &AppConfig, folders: &HashMap<String, Vec<Row>>, desktop: &[R
         let title = p.title.to_lowercase();
         if scope.is_empty() && needle.split_whitespace().all(|word| title.contains(word)) {
             hits.push(Hit {
-                title: p.title.clone(), subtitle: if p.widget.is_some() { "组件" } else { "面板" }.into(), path: None, panel: Some(p.id.clone()),
+                title: p.title.clone(), subtitle: if p.widget.is_some() { "组件" } else { "文件分区" }.into(), path: None, panel: Some(p.id.clone()),
                 pinned: false, favorite: false, rank: if needle.is_empty() { 35 } else { 150 },
-                detail: p.real_folder.clone().unwrap_or_else(|| if p.widget.is_some() { "在桌面显示".into() } else { format!("{} 个引用", p.items.len()) }),
+                detail: p.real_folder.clone().unwrap_or_else(|| if p.widget.is_some() { "在桌面显示".into() } else { format!("{} 项", p.items.len()) }),
             });
         }
     }
@@ -83,7 +83,7 @@ pub fn search(cfg: &AppConfig, folders: &HashMap<String, Vec<Row>>, desktop: &[R
         let subtitle = if recent.contains_key(&id) && bucket != "最近打开" { format!("{bucket} · 最近打开") } else { bucket.into() };
         seen.insert(id);
         hits.insert(index, Hit {
-            title: r.name.clone(), subtitle, path: Some(r.path.clone()), panel, favorite, pinned, detail, rank,
+            title: r.display_name().into(), subtitle, path: Some(r.path.clone()), panel, favorite, pinned, detail, rank,
         });
         if hits.len() > LIMIT {
             if let Some(path) = hits.pop().and_then(|h| h.path) { seen.remove(&key(&path)); }

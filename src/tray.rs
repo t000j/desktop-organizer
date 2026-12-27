@@ -108,23 +108,15 @@ fn popup(hwnd: HWND, pt: POINT, items: Vec<Entry>) -> AppResult<Option<Value>> {
 }
 
 pub fn main_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig) -> AppResult<Option<Value>> {
-    let layouts = cfg.layouts.iter().map(|l| check(&l.name, json!({"cmd":"loadLayout","id":l.id}), cfg.active_layout.as_ref() == Some(&l.id))).collect();
-    let panels = cfg.space.panels.iter().map(|p| check(&p.title, json!({"cmd":"activate","id":p.id}), p.visible() && !cfg.hidden)).collect();
     popup(hwnd, pt, vec![
-        item("搜索文件和应用\tCtrl+Alt+Space", json!({"cmd":"page","page":"search"})),
-        item(if cfg.hidden { "显示面板\tCtrl+Alt+H" } else { "隐藏面板\tCtrl+Alt+H" }, json!({"cmd":"toggle"})),
-        check("锁定布局", json!({"cmd":"lockAll"}), cfg.space.locked),
-        item("新建面板\tCtrl+Alt+N", json!({"cmd":"page","page":"new"})),
-        item("添加组件…", json!({"cmd":"page","page":"widgets"})),
-        sub("切换面板", panels), sub("项目布局", layouts), Entry::Separator,
         item("快速收纳桌面…", json!({"cmd":"organize"})),
-        item("预览整理规则…", json!({"cmd":"rulesPreview"})),
-        item("本地分类建议…", json!({"cmd":"suggest"})),
-        item(&format!("待确认  ·  {}", cfg.pending.len()), json!({"cmd":"pending"})),
-        item("撤销上一步\tCtrl+Alt+Z", json!({"cmd":"undo"})), Entry::Separator,
+        item("搜索文件和应用\tCtrl+Alt+Space", json!({"cmd":"page","page":"search"})),
+        Entry::Separator,
+        item("新建文件分区…\tCtrl+Alt+N", json!({"cmd":"page","page":"new"})),
+        item("添加组件…", json!({"cmd":"page","page":"widgets"})),
+        item(if cfg.hidden { "显示分区和组件\tCtrl+Alt+H" } else { "隐藏分区和组件\tCtrl+Alt+H" }, json!({"cmd":"toggle"})),
+        Entry::Separator,
         item("设置与工作区", json!({"cmd":"page","page":"panels"})),
-        item("检查更新…", json!({"cmd":"checkUpdate"})),
-        item("恢复原始桌面图标", json!({"cmd":"pref","key":"hide_managed","value":false})),
         item("退出", json!({"cmd":"exit"})),
     ])
 }
@@ -144,7 +136,7 @@ pub fn panel_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig, p: &PanelConfig) -> Ap
     let widget = p.widget.is_some();
     let locked = cfg.space.position_locked(p);
     let mut entries = vec![
-        item(if widget { "配置组件…\tEnter" } else { "面板设置…\tF2" }, json!({"cmd":"page","page":"panels","id":id})),
+        item(if widget { "组件设置…\tEnter" } else { "分区设置…" }, json!({"cmd":"page","page":"panels","id":id})),
         item(if p.collapsed { "展开" } else { "折叠" }, command("collapse")),
         if cfg.space.locked { item("解锁整个布局", command("lockAll")) }
         else { check(if p.group.is_some() { "锁定整组位置" } else { "锁定位置" }, command("lock"), locked) },
@@ -155,8 +147,7 @@ pub fn panel_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig, p: &PanelConfig) -> Ap
         let sizes = [("small", "紧凑"), ("medium", "标准"), ("large", "宽大")].into_iter().map(|(size, title)| {
             item(title, json!({"cmd":"sizePanel","id":id,"size":size}))
         }).collect();
-        entries.push(sub("对齐到屏幕", slots));
-        entries.push(sub(if p.group.is_some() { "整组尺寸" } else { "调整尺寸" }, sizes));
+        entries.push(sub("位置与尺寸", vec![sub("对齐到屏幕", slots), sub(if p.group.is_some() { "整组尺寸" } else { "调整尺寸" }, sizes)]));
     }
     if p.widget.is_none() {
         let views = [(ViewMode::Grid, "网格"), (ViewMode::List, "列表"), (ViewMode::Details, "详细信息")];
@@ -164,55 +155,90 @@ pub fn panel_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig, p: &PanelConfig) -> Ap
         let mut sort: Vec<_> = sorts.into_iter().map(|(v, s)| check(s, json!({"cmd":"sort","id":id,"value":v}), p.sort == v)).collect();
         sort.push(Entry::Separator);
         sort.push(check("降序排列", command("desc"), p.descending));
-        entries.extend([
-            Entry::Separator, item("面板内搜索\tCtrl+F", command("filter")), item("添加文件…", command("pick")),
-            item("添加文件夹…", json!({"cmd":"pick","id":id,"folder":true})), item("粘贴\tCtrl+V", command("paste")),
-            sub("视图", views.into_iter().map(|(v, s)| check(s, json!({"cmd":"view","id":id,"value":v}), p.view == v)).collect()),
-            sub("排序", sort), check("图片缩略图", command("thumbs"), p.thumbnails),
-        ]);
-        if p.virtual_files() { entries.push(item("清理失效引用…", command("cleanup"))); }
-        else { entries.push(item("在资源管理器打开当前目录", command("directory"))); }
+        let mut view: Vec<_> = views.into_iter().map(|(v, s)| check(s, json!({"cmd":"view","id":id,"value":v}), p.view == v)).collect();
+        view.extend([Entry::Separator, check("图片缩略图", command("thumbs"), p.thumbnails)]);
+        entries.extend([Entry::Separator, sub("视图", view), sub("排序", sort), item("粘贴\tCtrl+V", command("paste"))]);
+        if !p.virtual_files() { entries.push(item("打开当前文件夹", command("directory"))); }
     }
     if let Some(group) = &p.group {
         let tabs = cfg.space.panels.iter().filter(|q| q.group.as_ref() == Some(group)).map(|q| {
             check(&q.title, json!({"cmd":"activate","id":q.id}), q.id == *id)
         }).collect();
-        entries.push(sub("切换同组面板", tabs));
+        entries.push(sub("切换分组内项目", tabs));
         if !locked { entries.push(item("移出这组", command("ungroup"))); }
     }
     entries.extend([
-        Entry::Separator, item("新建面板…", json!({"cmd":"page","page":"new"})),
-        item("添加组件…", json!({"cmd":"page","page":"widgets"})),
-        item("主题与外观…", json!({"cmd":"page","page":"theme"})), item("布局与历史…", json!({"cmd":"page","page":"layouts"})),
-        item("撤销\tCtrl+Z", command("undo")), item("隐藏此面板", command("hidePanel")), item("删除面板…", command("deletePanel")),
+        Entry::Separator, item(if widget { "隐藏此组件" } else { "隐藏此分区" }, command("hidePanel")),
+        item(if widget { "移除此组件…" } else { "删除分区…" }, command("deletePanel")),
     ]);
     popup(hwnd, pt, entries)
 }
 
-pub fn file_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig, p: &PanelConfig, row: &Row) -> AppResult<Option<Value>> {
+pub fn file_menu(hwnd: HWND, pt: POINT, cfg: &AppConfig, p: &PanelConfig, row: &Row, selected: &[&Row]) -> AppResult<Option<Value>> {
+    use crate::shell_menu::{Choice, ShellMenu};
+
     let command = |cmd: &str| json!({"cmd":cmd,"id":p.id,"path":row.path});
-    let targets = |copy: bool| cfg.space.panels.iter().filter(|other| other.widget.is_none() && other.id != p.id).map(|other| {
-        let action = match (other.real_folder.is_some(), copy, p.virtual_files()) {
-            (true, true, _) => "预览复制…", (true, false, _) => "预览移动…",
-            (false, false, true) => "转移引用", _ => "添加引用",
-        };
-        item(&format!("{} · {action}", other.title), json!({"cmd":"transfer","id":p.id,"target":other.id,"copy":copy}))
-    }).collect();
-    let mut entries = vec![item("打开\tEnter", command("open")), item("打开所在位置\tCtrl+Enter", command("location"))];
-    if row.is_dir && !p.virtual_files() { entries.push(item("在资源管理器中打开", command("external"))); }
-    entries.extend([
-        Entry::Separator, item("复制\tCtrl+C", command("copy")), item("剪切\tCtrl+X", command("cut")),
-        item("复制完整路径\tCtrl+Shift+C", command("copyPath")), item("粘贴到当前面板\tCtrl+V", command("paste")),
-        sub("移到面板", targets(false)), sub("复制到面板", targets(true)),
-        item("重命名…\tF2", command("rename")), item("属性\tAlt+Enter", command("properties")), Entry::Separator,
-        check("收藏", command("favorite"), cfg.favorites.contains(&row.path)),
-    ]);
-    if p.virtual_files() {
-        entries.extend([check("固定到顶部", command("pin"), row.pinned), item("编辑标签…", command("tag")),
-            item("重新定位文件…", command("relink")),
-            item("重新定位文件夹…", json!({"cmd":"relink","id":p.id,"path":row.path,"folder":true})),
-            item("移除引用\tDelete", command("remove"))]);
+    let single = selected.len() == 1;
+    if selected.iter().any(|r| r.missing || r.inaccessible) {
+        let mut entries = Vec::new();
+        if single && p.virtual_files() {
+            entries.extend([item("重新定位文件…", command("relink")),
+                item("重新定位文件夹…", json!({"cmd":"relink","id":p.id,"path":row.path,"folder":true}))]);
+        }
+        entries.push(item("复制完整路径\tCtrl+Shift+C", command("copyPath")));
+        if p.virtual_files() { entries.push(item("从分区移除（保留文件）\tDelete", command("remove"))); }
+        return popup(hwnd, pt, entries);
     }
+    let targets = |copy: bool| cfg.space.panels.iter().filter(|other| {
+        other.widget.is_none() && other.id != p.id && (copy || p.virtual_files() || other.real_folder.is_some())
+    }).map(|other| {
+        let action = match (other.real_folder.is_some(), copy, p.virtual_files()) {
+            (true, true, _) => " · 复制文件…", (true, false, _) => " · 移动文件…",
+            (false, false, true) => "", _ => " · 保留原件",
+        };
+        item(&format!("{}{action}", other.title), json!({"cmd":"transfer","id":p.id,"target":other.id,"copy":copy}))
+    }).collect();
+    let mut extra = vec![sub("移到分区", targets(false)), sub("复制到分区", targets(true))];
+    if p.virtual_files() { extra.push(item("从分区移除（保留文件）\tDelete", command("remove"))); }
+    if single {
+        extra.push(item("打开所在位置\tCtrl+Enter", command("location")));
+        if row.is_dir && !p.virtual_files() { extra.push(item("在资源管理器中打开", command("external"))); }
+    }
+    extra.push(item("复制完整路径\tCtrl+Shift+C", command("copyPath")));
+    if single {
+        extra.extend([Entry::Separator, check("收藏", command("favorite"), cfg.favorites.contains(&row.path))]);
+        if p.virtual_files() {
+            extra.extend([check("固定到顶部", command("pin"), row.pinned), item("编辑标签…", command("tag"))]);
+        }
+    }
+
+    // 只有创建系统菜单失败时才回退。用户取消或扩展执行失败都不会再弹第二个菜单。
+    if cfg.preferences.native_menu {
+        let paths: Vec<_> = selected.iter().map(|r| r.path.clone()).collect();
+        let shell;
+        let native = Menu(unsafe { CreatePopupMenu()? });
+        if let Ok(context) = ShellMenu::populate(hwnd, native.0, &paths) {
+            shell = context;
+            let mut commands = Vec::new();
+            let organizer = menu(extra, &mut commands)?;
+            unsafe {
+                let count = GetMenuItemCount(Some(native.0)) as u32;
+                let at = (1..count).find(|&i| GetMenuState(native.0, i, MF_BYPOSITION) & MF_SEPARATOR.0 != 0).unwrap_or(count.min(1));
+                InsertMenuW(native.0, at, MF_BYPOSITION | MF_POPUP, organizer.0.0 as usize, &HSTRING::from("桌面整理器"))?;
+                std::mem::forget(organizer);
+            }
+            return Ok(match shell.choose(hwnd, native.0, pt)? {
+                Choice::Organizer(index) => commands.get(index).cloned(),
+                Choice::File(cmd) => Some(command(cmd)),
+                Choice::Executed | Choice::Cancel => None,
+            });
+        }
+    }
+    let mut entries = Vec::new();
+    if single { entries.push(item("打开\tEnter", command("open"))); }
+    entries.push(sub("桌面整理器", extra));
+    entries.extend([Entry::Separator, item("复制\tCtrl+C", command("copy")), item("剪切\tCtrl+X", command("cut"))]);
+    if single { entries.extend([item("重命名…\tF2", command("rename")), item("属性\tAlt+Enter", command("properties"))]); }
     entries.push(item("删除实际文件…", command("delete")));
     popup(hwnd, pt, entries)
 }

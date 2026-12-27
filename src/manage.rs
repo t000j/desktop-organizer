@@ -47,7 +47,7 @@ impl App {
                         .to_string_lossy().into_owned()
                 } else { required(v, "folder")?.to_owned() };
                 if !valid_path(&folder) || !Path::new(&folder).is_dir() { return Err("请选择存在的目录".into()); }
-                if !window::confirm(self.owner(), &format!("开启真实目录面板？\n{folder}\n\n面板会展示实际文件，拖入文件时会先预览移动或复制操作。")) {
+                if !window::confirm(self.owner(), &format!("在桌面显示这个文件夹？\n{folder}\n\n拖入文件时，将先预览移动或复制操作。")) {
                     return Ok(());
                 }
                 panel.real_folder = Some(folder);
@@ -149,8 +149,15 @@ impl App {
         let locked = self.cfg.space.position_locked(existing);
         if matches!(cmd, "anchor" | "sizePanel" | "group" | "ungroup") && locked { return Err("请先解锁面板或布局".into()); }
         let screen = layout::monitor(&self.cfg.space.monitors, existing).clone();
-        if cmd == "deletePanel" && !window::confirm(self.owner(),
-            &format!("删除“{}”面板？\n面板中的引用、便签或待办会一并移除，原始文件会保留。", existing.title)) { return Ok(()); }
+        if cmd == "deletePanel" {
+            let name = &existing.title;
+            let text = if existing.widget.is_some() {
+                format!("移除组件「{name}」？\n组件内的内容和设置将一并移除。")
+            } else {
+                format!("删除分区「{name}」？\n原文件会保留。")
+            };
+            if !window::confirm(self.owner(), &text) { return Ok(()); }
+        }
         let label = match cmd {
             "deletePanel" => "删除面板", "group" | "ungroup" => "组合面板", "task" => "更新待办",
             "activate" | "next" => "切换面板", "hidePanel" => "隐藏面板", "collapse" => "折叠或展开面板",
@@ -385,6 +392,7 @@ impl App {
             }
             "double_click_hide" => { desktop::listen(self.host, enabled)?; prefs.double_click_hide = enabled; }
             "hide_managed" => prefs.hide_managed = enabled,
+            "native_menu" => prefs.native_menu = enabled,
             "clipboard" => {
                 if enabled && !window::confirm(self.owner(), "允许剪贴板面板显示当前文本的前 512 个 UTF-16 单元？\n只在组件可见时读取，不写入配置或同步目录。") {
                     return self.push_state();
@@ -532,7 +540,15 @@ impl App {
             "sort" | "view" | "desc" | "thumbs" | "sizePanel" | "anchor" => self.panel_action(cmd, id, v)?,
             "toggle" | "show" => {
                 let hidden = if cmd == "toggle" { !self.cfg.hidden } else { !value::<bool>(v, "value")? };
-                self.change("", false, |cfg| { cfg.hidden = hidden; Ok(()) })?;
+                // 显隐不更改文件或布局，不应令用户已勾选的收纳预览失效。
+                if hidden != self.cfg.hidden {
+                    self.cancel_gesture();
+                    let mut next = self.cfg.clone();
+                    next.hidden = hidden;
+                    config::save(&next)?;
+                    self.cfg = next;
+                }
+                self.sync(false)?;
             }
             "lockAll" => self.change("锁定布局", false, |cfg| { cfg.space.locked = !cfg.space.locked; Ok(()) })?,
             "template" | "saveLayout" | "loadLayout" | "restore" | "deleteLayout" | "bind" |

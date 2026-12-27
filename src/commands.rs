@@ -11,6 +11,7 @@ pub struct Preview {
     pub label: String,
     pub plans: Vec<Proposal>,
     pub revision: u64,
+    pub restoring: Option<std::time::Instant>,
     pub cut: Option<u32>,
     pub signatures: HashMap<String, Option<String>>,
 }
@@ -34,8 +35,7 @@ impl App {
         if self.page == "search" {
             // 搜索窗口只用到当前面板名称和几个开关，不复制便签、任务、启动参数或布局历史。
             let panels: Vec<_> = cfg.space.panel(&self.scope).into_iter().map(|p| json!({"id":p.id,"title":p.title})).collect();
-            return json!({"panels":panels,"hidden":cfg.hidden,"pending":cfg.pending.len(),
-                "undo":cfg.undo_history.last().map(|v| &v.description),
+            return json!({"panels":panels,"hidden":cfg.hidden,
                 "prefs":{"workspace_dark":prefs.workspace_dark,"everything_exe":prefs.everything_exe.is_some()}});
         }
         let panels: Vec<_> = cfg.space.panels.iter().map(|p| {
@@ -60,21 +60,23 @@ impl App {
             value
         }).collect();
         let plugins: Vec<_> = prefs.plugins.iter().map(|p| json!({"id":p.id,"name":p.name,"enabled":p.enabled})).collect();
+        let preferences = json!({
+            "workspace_dark":prefs.workspace_dark,"startup":prefs.startup,"explorer":prefs.explorer,"auto_update":prefs.auto_update,
+            "clipboard":prefs.clipboard,"snap_distance":prefs.snap_distance,"clipboard_history":prefs.clipboard_history,
+            "usage":prefs.usage,"weather":prefs.weather,"widget_menu":prefs.widget_menu,"windows_recent":prefs.windows_recent,
+            "hide_managed":prefs.hide_managed,"double_click_hide":prefs.double_click_hide,"native_menu":prefs.native_menu,
+            "sync_folder":prefs.sync_folder,"index_folder":prefs.index_folder,"everything_exe":prefs.everything_exe,"desktops":prefs.desktops
+        });
         json!({
             "panels":panels,"look":cfg.space.look,"defaults":Appearance::default(),"monitors":cfg.space.monitors,
             "locked":cfg.space.locked,"hidden":cfg.hidden,"rules":cfg.rules,"automatic":cfg.auto_rules,"pending":cfg.pending.len(),
             "layouts":summaries(&cfg.layouts),"timeline":summaries(&cfg.timeline),"active":cfg.active_layout,"desktopId":self.desktop_id,
             "undo":cfg.undo_history.last().map(|v| &v.description),"notice":self.notice,"unavailable":self.unavailable,
             "folder":config::data_dir(),"localFolder":config::local_dir(),"recovery":config::journal().try_exists().unwrap_or(true),
-            "plugins":plugins,"scanned":self.scanned,
+            "plugins":plugins,"scanned":self.scanned,"maskProblem":self.mask_problem,
+            "restoring":self.preview.as_ref().is_some_and(|p| p.restoring.is_some()),
             "update":self.updater.status(),
-            "prefs":{"workspace_dark":prefs.workspace_dark,"startup":prefs.startup,"explorer":prefs.explorer,
-                "auto_update":prefs.auto_update,
-                "clipboard":prefs.clipboard,"snap_distance":prefs.snap_distance,
-                "clipboard_history":prefs.clipboard_history,"usage":prefs.usage,"weather":prefs.weather,"widget_menu":prefs.widget_menu,
-                "windows_recent":prefs.windows_recent,
-                "hide_managed":prefs.hide_managed,"double_click_hide":prefs.double_click_hide,"sync_folder":prefs.sync_folder,
-                "index_folder":prefs.index_folder,"everything_exe":prefs.everything_exe,"desktops":prefs.desktops}
+            "prefs":preferences
         })
     }
 
@@ -144,12 +146,16 @@ impl App {
             self.indexed.clear();
             self.ticket += 1;
         }
-        self.send(json!({"type":"page","page":page,"id":id,"state":self.state(),"data":data}))?;
+        self.send_page(id, data)?;
         if page == "search" {
             self.search_results(None)?;
             self.search_index()?;
         }
         Ok(())
+    }
+
+    pub fn send_page(&mut self, id: &str, data: Value) -> AppResult {
+        self.send(json!({"type":"page","page":self.page,"id":id,"state":self.state(),"data":data}))
     }
 
     pub fn hide_web(&mut self) -> AppResult {
@@ -201,7 +207,8 @@ impl App {
         let id = string(&v, "id");
         match cmd {
             "close" => self.hide_web()?,
-            "checkUpdate" | "downloadUpdate" | "installUpdate" | "releases" => self.update_command(cmd)?,
+            "checkUpdate" | "downloadUpdate" | "installUpdate" | "releases" | "openInstallDir" | "desktopShortcut" =>
+                self.update_command(cmd)?,
             "exit" => self.exiting = self.can_leave_editor(),
             "editing" if self.page == "panels" && self.cfg.space.panel(id).is_some() => self.editing = Some(id.into()),
             "editing" => {}
@@ -216,7 +223,7 @@ impl App {
             }
             "everything" => {
                 if self.page != "search" || !self.scope.is_empty() || !self.web.as_ref().is_some_and(|w| w.visible) { return Ok(()); }
-                let path = self.cfg.preferences.everything_exe.as_deref().ok_or("请先在系统与隐私中选择 Everything.exe")?;
+                let path = self.cfg.preferences.everything_exe.as_deref().ok_or("请先在「设置 → 搜索与同步」选择 Everything.exe")?;
                 search::open_everything(path, required(&v, "q")?)?;
                 self.hide_web()?;
             }
@@ -258,7 +265,7 @@ impl App {
             }
             "open" | "external" | "location" | "properties" | "directory" | "favorite" | "pin" | "tag" | "setTag" |
             "copy" | "copyPath" | "cut" | "paste" | "transfer" | "remove" | "delete" | "rename" | "setName" | "relink" | "cleanup" | "pick" |
-            "organize" | "rulesPreview" | "suggest" | "pending" | "clearPending" | "apply" | "receive" => self.file_command(cmd, id, &v)?,
+            "organize" | "restoreOrganized" | "rulesPreview" | "pending" | "clearPending" | "apply" | "receive" => self.file_command(cmd, id, &v)?,
             _ => self.manage(cmd, id, &v)?,
         }
         Ok(())

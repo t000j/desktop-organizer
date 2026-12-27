@@ -69,6 +69,14 @@ impl Row {
         row
     }
 
+    // 只在展示时省略快捷方式后缀。复制、重命名和路径提示仍使用真实文件名。
+    pub fn display_name(&self) -> &str {
+        if !self.is_dir && matches!(self.extension.as_str(), "lnk" | "url" | "appref-ms") {
+            if let Some((stem, _)) = self.name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) { return stem; }
+        }
+        &self.name
+    }
+
     pub fn image(&self) -> bool {
         !self.cloud && matches!(self.extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "heic" | "tif" | "tiff")
     }
@@ -115,6 +123,9 @@ pub fn sort(rows: &mut [Row], p: &PanelConfig) {
 #[serde(rename_all = "kebab-case")]
 pub enum Action { Reference, Move, Copy, Delete, Tag, Review, Ignore, Rename, Detach }
 
+#[derive(Clone, Copy)]
+pub enum PlanMode { Files, Rules(bool), Pending, Organize { hide_icons: bool } }
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Proposal {
     pub source: String,
@@ -125,7 +136,6 @@ pub struct Proposal {
     pub reason: String,
     pub conflict: bool,
     pub review: bool,
-    pub score: Option<u32>,
     #[serde(skip)]
     pub expected_source: Option<String>,
     #[serde(skip)]
@@ -140,7 +150,7 @@ impl Proposal {
     pub fn new(path: &str, action: Action, target: &str) -> Self {
         Self {
             source: path.into(), action, target: target.into(), panel: String::new(), from: String::new(),
-            reason: String::new(), conflict: false, review: false, score: None,
+            reason: String::new(), conflict: false, review: false,
             expected_source: None, expected_target: None, expected_parent: None, keep_reference: false,
         }
     }
@@ -536,7 +546,7 @@ where F: FnOnce(&mut AppConfig, &mut Journal) -> io::Result<()> {
     Ok(())
 }
 
-pub fn apply(cfg: &mut AppConfig, plans: &[Proposal], label: &str, automatic: Option<bool>) -> io::Result<()> {
+pub fn apply(cfg: &mut AppConfig, plans: &[Proposal], label: &str, mode: PlanMode) -> io::Result<()> {
     validate_batch(plans)?;
     transaction(cfg, label, |next, journal| {
         let mut undo = next.checkpoint(label);
@@ -547,6 +557,7 @@ pub fn apply(cfg: &mut AppConfig, plans: &[Proposal], label: &str, automatic: Op
             match p.action {
                 Action::Reference => {
                     let panel = next.space.panel_mut(&p.panel).filter(|v| v.virtual_files()).ok_or_else(|| io::Error::other("目标虚拟分区不存在"))?;
+                    if matches!(mode, PlanMode::Organize { .. }) { panel.hidden = false; }
                     if let Some(item) = source { panel.add(item); } else { panel.add_path(&p.source); }
                 }
                 Action::Move | Action::Rename => {
@@ -583,7 +594,15 @@ pub fn apply(cfg: &mut AppConfig, plans: &[Proposal], label: &str, automatic: Op
                 }
             }
         }
-        if let Some(enabled) = automatic { next.auto_rules = enabled; }
+        match mode {
+            PlanMode::Rules(enabled) => next.auto_rules = enabled,
+            PlanMode::Organize { hide_icons } => {
+                next.hidden = false;
+                next.space.repair_groups();
+                if hide_icons { next.preferences.hide_managed = true; }
+            }
+            _ => {}
+        }
         undo.changes = journal.moves.clone();
         if undo.before != next.space || undo.pending != next.pending || !undo.changes.is_empty() || undo.automatic != next.auto_rules {
             next.record(undo);

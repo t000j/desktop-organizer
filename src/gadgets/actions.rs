@@ -96,7 +96,7 @@ impl App {
     }
 
     fn weather_details(&mut self, p: &PanelConfig) -> AppResult {
-        if !self.cfg.preferences.weather { return self.open_page("settings", "", Value::Null); }
+        if !self.cfg.preferences.weather { return self.open_page("settings", "privacy", Value::Null); }
         let Some(city) = &p.options.city else { return self.open_page("panels", &p.id, Value::Null) };
         if self.cfg.hidden || !p.visible() || p.collapsed {
             self.inform("请先显示并展开天气组件，再查看预报。");
@@ -131,7 +131,7 @@ impl App {
             }
             text.push('\n');
         }
-        if text.is_empty() { text.push_str("还没有记录。完成一轮专注，或在系统与隐私中启用应用使用统计。"); }
+        if text.is_empty() { text.push_str("暂无记录。可在「设置 → 组件权限与隐私」开启使用时长统计。"); }
         self.widget_text("近 31 个记录日", &text)
     }
 
@@ -173,7 +173,7 @@ impl App {
             }
             Weather => return self.weather_details(&panel),
             Refresh => {
-                if !self.cfg.preferences.weather { return self.open_page("settings", "", Value::Null); }
+                if !self.cfg.preferences.weather { return self.open_page("settings", "privacy", Value::Null); }
                 if let Some(city) = &o.city { self.widgets.weather.refresh(city); self.inform("正在更新天气"); }
             }
             Details => return self.activity_details(),
@@ -229,7 +229,7 @@ impl App {
             "cityLookup" => {
                 let query = string(v, "query").trim();
                 let result = if self.cfg.preferences.weather { self.widgets.weather.lookup(id, query) }
-                    else { Err("请先在系统与隐私中开启联网天气".into()) };
+                    else { Err("请先在「设置 → 组件权限与隐私」开启联网天气".into()) };
                 if let Err(e) = result { self.send(json!({"type":"cities","id":id,"query":query,"error":e.to_string()}))?; }
             }
             "widgetPick" => {

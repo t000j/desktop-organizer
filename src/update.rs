@@ -1,4 +1,4 @@
-use crate::{app::App, config, model::{new_id, now}, tray, window, AppResult};
+use crate::{app::App, config, installation::{self, APP_ID, CHANNEL}, model::{new_id, now}, shell, tray, window, AppResult};
 use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use semver::Version;
 use serde::Deserialize;
@@ -9,9 +9,7 @@ use velopack::{locator::{auto_locate_app_manifest, LocationContext}, sources::Ht
 use windows::{core::{HSTRING, PCWSTR}, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const APP_ID: &str = "RustDesktopOrganizer.App";
 const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
-const CHANNEL: &str = "win-x64";
 const DAY: u64 = 24 * 60 * 60;
 const PUBLIC_KEY: &str = include_str!("../packaging/update-public-key.hex");
 
@@ -198,7 +196,7 @@ impl Updater {
             }
             Ok(ResultState::Available(asset, ready)) => {
                 self.message = if ready { format!("v{} 已下载并通过校验，可重启安装", asset.Version) }
-                    else { format!("发现新版 v{}，可在系统与隐私中查看", asset.Version) };
+                    else { format!("发现新版 v{}，可在设置中查看", asset.Version) };
                 self.release = Some(asset);
                 self.ready = ready;
             }
@@ -223,6 +221,17 @@ impl App {
 
     pub fn update_command(&mut self, cmd: &str) -> AppResult {
         match cmd {
+            "openInstallDir" | "desktopShortcut" if self.page == "settings" && self.updater.installed => {
+                let locator = auto_locate_app_manifest(LocationContext::FromCurrentExe)?;
+                if cmd == "openInstallDir" {
+                    shell::open(self.owner(), &locator.get_root_dir().to_string_lossy())?;
+                } else if installation::create_desktop_shortcut(&locator.get_main_exe_path())? {
+                    self.inform("已创建桌面快捷方式");
+                } else {
+                    self.inform("桌面已有同名快捷方式，已保留原件");
+                }
+                return Ok(());
+            }
             "releases" => {
                 let target = HSTRING::from(format!("{RELEASES}/latest"));
                 let result = unsafe { ShellExecuteW(Some(self.owner()), PCWSTR::null(), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
@@ -230,7 +239,7 @@ impl App {
             }
             "checkUpdate" => {
                 if self.page != "settings" {
-                    self.open_page("settings", "", Value::Null)?;
+                    self.open_page("settings", "version", Value::Null)?;
                     if self.page != "settings" { return Ok(()); }
                 }
                 self.updater.begin(false, true)?;

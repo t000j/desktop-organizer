@@ -9,7 +9,7 @@ use windows::{
         System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Ole::*, Threading::CreateMutexW},
         UI::{
             HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-            Controls::WM_MOUSELEAVE, Shell::{SHChangeNotification_Lock, SHChangeNotification_Unlock},
+            Controls::WM_MOUSELEAVE, Shell::{SHChangeNotification_Lock, SHChangeNotification_Unlock, SHCNE_INTERRUPT, SHCNE_UPDATEITEM},
             WindowsAndMessaging::*,
         },
     },
@@ -19,10 +19,11 @@ const CLASS: PCWSTR = w!("RustDesktopOrganizer.Window.3");
 const HOST_NAME: PCWSTR = w!("RustDesktopOrganizer.Control.3");
 const IPC_ID: usize = 0x534F0003;
 pub const SHELL_CHANGE: u32 = WM_APP + 19;
+pub const DESKTOP_CHANGE: u32 = WM_APP + 21;
 pub const POLL_MS: u32 = 64;
-pub const HOTKEYS: [(i32, u32, &str); 4] = [
+pub const HOTKEYS: [(i32, u32, &str); 3] = [
     (1, 32, "搜索 · Ctrl + Alt + Space"), (2, 72, "显示或隐藏 · Ctrl + Alt + H"),
-    (3, 90, "撤销 · Ctrl + Alt + Z"), (4, 78, "新建面板 · Ctrl + Alt + N"),
+    (4, 78, "新建文件分区 · Ctrl + Alt + N"),
 ];
 
 pub enum Event {
@@ -35,7 +36,8 @@ pub enum Event {
     Web(HWND, Value),
     WebFailed(HWND, String),
     Explorer,
-    ShellChange,
+    ShellChange(bool),
+    IconLayout(HWND),
     Exit,
 }
 
@@ -52,7 +54,8 @@ pub fn emit(event: Event) {
         match (&event, queue.back()) {
             (Event::Message(a, m, ..), Some(Event::Message(b, n, ..))) if a == b && m == n &&
                 matches!(*m, WM_TIMER | WM_MOUSEMOVE | WM_SIZE | WM_MOVE | WM_DISPLAYCHANGE) => { queue.pop_back(); }
-            (Event::ShellChange, Some(Event::ShellChange)) => return,
+            (Event::ShellChange(desktop), Some(Event::ShellChange(previous))) if !*desktop || *previous => return,
+            (Event::IconLayout(a), Some(Event::IconLayout(b))) if a == b => return,
             _ => {}
         }
         queue.push_back(event);
@@ -85,6 +88,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         return LRESULT(0);
     }
     match msg {
+        WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => {
+            if let Some(result) = crate::shell_menu::message(hwnd, msg, w, l) { return result; }
+        }
         WM_COPYDATA => {
             if l.0 == 0 { return LRESULT(0); }
             let data = &*(l.0 as *const COPYDATASTRUCT);
@@ -98,12 +104,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             return LRESULT(0);
         }
         WM_INPUT => if let Some(pt) = desktop::click(l) { emit(Event::DesktopClick(pt)); },
-        SHELL_CHANGE => {
+        SHELL_CHANGE | DESKTOP_CHANGE => {
             let mut items = std::ptr::null_mut();
             let mut change = 0;
             let lock = SHChangeNotification_Lock(HANDLE(w.0 as _), l.0 as u32, Some(&mut items), Some(&mut change));
             if !lock.is_invalid() { let _ = SHChangeNotification_Unlock(lock); }
-            emit(Event::ShellChange);
+            // 持续写入同一个文件时，不能反复作废整张桌面的坐标。
+            let item_update = (change as u32 & !SHCNE_INTERRUPT.0) == SHCNE_UPDATEITEM.0;
+            emit(Event::ShellChange(msg == DESKTOP_CHANGE && !item_update));
             return LRESULT(0);
         }
         WM_NCHITTEST => {
@@ -156,7 +164,7 @@ pub fn set_workspace_mode(hwnd: HWND, dark: bool) {
 }
 
 pub fn create_settings(dark: bool) -> AppResult<HWND> {
-    let hwnd = create(w!("桌面整理器  ·  工作区"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, WS_EX_APPWINDOW)?;
+    let hwnd = create(w!("桌面整理器"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, WS_EX_APPWINDOW)?;
     set_workspace_mode(hwnd, dark);
     unsafe {
         let corner = DWMWCP_ROUND.0;
@@ -187,6 +195,7 @@ pub fn create_guide() -> AppResult<HWND> {
 pub fn show_panel(hwnd: HWND, p: &crate::model::PanelConfig) {
     let pinned = p.widget.as_deref() == Some("note") && p.options.pinned;
     unsafe {
+        if pinned && IsIconic(hwnd).as_bool() { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
         let current = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
         if pinned || current {
             let after = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };

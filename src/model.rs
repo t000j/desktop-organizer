@@ -114,7 +114,7 @@ pub struct PanelConfig {
 impl Default for PanelConfig {
     fn default() -> Self {
         Self {
-            id: new_id("panel"), title: "新面板".into(), x: 56, y: 72, width: 338, height: 272, monitor: String::new(),
+            id: new_id("panel"), title: "新分区".into(), x: 56, y: 72, width: 338, height: 272, monitor: String::new(),
             color: 0, collapsed: false, hidden: false, locked: false, real_folder: None, view: ViewMode::Grid,
             sort: SortMode::Name, descending: false, icon_size: None, opacity_override: None, thumbnails: true,
             group: None, stacked: false, active: true, widget: None, options: Default::default(), note: String::new(), tasks: vec![], items: vec![],
@@ -378,6 +378,7 @@ pub struct Preferences {
     pub workspace_dark: bool,
     pub hide_managed: bool,
     pub double_click_hide: bool,
+    pub native_menu: bool,
     pub snap_distance: i32,
     pub startup: bool,
     pub explorer: bool,
@@ -399,7 +400,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            workspace_dark: false, hide_managed: true, double_click_hide: true, snap_distance: 14, startup: false, explorer: false,
+            workspace_dark: false, hide_managed: true, double_click_hide: false, native_menu: true, snap_distance: 14, startup: false, explorer: false,
             clipboard: false, clipboard_history: false, usage: false, windows_recent: false, weather: false, widget_menu: false, wallpaper_source: None,
             sync_folder: None, index_folder: None, everything_exe: None, auto_update: true, plugins: vec![], desktops: BTreeMap::new(),
         }

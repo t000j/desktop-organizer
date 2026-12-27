@@ -60,18 +60,19 @@ pub struct App {
     pub revision: u64,
     catalog: Catalog,
     watches: Watches,
-    watched: Vec<String>,
+    watched: Vec<(String, u32)>,
     assets: Assets,
     clicks: DoubleClick,
-    masks_warned: bool,
+    pub mask_problem: Option<String>,
     last_second: u64,
     fast_timer: bool,
     last_scan: Instant,
     last_apps: Instant,
-    last_mask: Instant,
     scan_due: Option<Instant>,
     shell_due: Option<Instant>,
     shell_retries: u8,
+    desktop_layer: Option<desktop::DesktopLayer>,
+    last_layer_check: Instant,
     virtual_sessions: HashMap<String, LayoutSnapshot>,
     tray_ok: bool,
 }
@@ -94,8 +95,8 @@ impl App {
             ticket: 0, query: String::new(), scope: String::new(), indexed: vec![],
             notice: msg.unwrap_or_default(), unavailable: vec![], desktop_id: None, exiting: false, scanned: false, revision: 0,
             catalog: Catalog::new(), watches: Watches::default(), watched: vec![], assets: Assets::new(), clicks: DoubleClick::default(),
-            masks_warned: false, last_second: crate::model::now(), fast_timer: false, last_scan: now, last_apps: now, last_mask: now, scan_due: None,
-            virtual_sessions: HashMap::new(), tray_ok: false, shell_due: None, shell_retries: 0,
+            mask_problem: None, last_second: crate::model::now(), fast_timer: false, last_scan: now, last_apps: now, scan_due: None,
+            virtual_sessions: HashMap::new(), tray_ok: false, shell_due: None, shell_retries: 0, desktop_layer: None, last_layer_check: now,
         })
     }
 
@@ -130,6 +131,7 @@ impl App {
         }
         self.sync(true)?;
         if !self.notice.is_empty() { tray::notify(self.host, &self.notice); }
+        else if self.cfg.hidden { tray::notify(self.host, "分区和组件已隐藏，按 Ctrl + Alt + H 恢复"); }
         Ok(())
     }
 
@@ -169,36 +171,74 @@ impl App {
     }
 
     fn update_watchers(&mut self) {
-        let mut dirs: Vec<_> = shell::desktops().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        // 桌面目录优先注册，避免引用目录很多时把用户桌面或公共桌面挤出监听范围。
+        let mut dirs = Vec::new();
+        let mut seen = HashSet::new();
+        let mut watch = |path: &str, message| {
+            if dirs.len() < 128 && seen.insert(key(path)) { dirs.push((path.to_owned(), message)); }
+        };
+        for path in shell::desktops() { watch(&path.to_string_lossy(), window::DESKTOP_CHANGE); }
         for panel in &self.cfg.space.panels {
             if let Some(root) = &panel.real_folder {
-                dirs.push(self.ui.get(&panel.id).and_then(|ui| ui.folder.clone()).unwrap_or_else(|| root.clone()));
+                let folder = self.ui.get(&panel.id).and_then(|ui| ui.folder.as_deref()).unwrap_or(root);
+                watch(folder, window::SHELL_CHANGE);
             }
             for item in &panel.items {
-                if let Some(path) = Path::new(&item.path).parent().and_then(Path::to_str) { dirs.push(path.into()); }
+                if let Some(path) = Path::new(&item.path).parent().and_then(Path::to_str) { watch(path, window::SHELL_CHANGE); }
             }
         }
         dirs.sort_unstable();
-        dirs.dedup();
         if self.watched != dirs {
-            self.watches.reset(self.host, &dirs[..dirs.len().min(128)], window::SHELL_CHANGE);
+            self.watches.reset(self.host, &dirs);
             self.watched = dirs;
         }
     }
 
     pub fn refresh_mask(&mut self) {
-        self.last_mask = Instant::now();
-        if !self.cfg.preferences.hide_managed || self.cfg.hidden {
+        if !self.cfg.preferences.hide_managed || self.cfg.hidden || self.shell_due.is_some() {
             self.mask.clear();
-            return;
+        } else {
+            self.mask.configure(&self.cfg.space, &self.desktop);
         }
-        match self.mask.refresh(&self.cfg.space, &self.desktop) {
-            Ok(()) => self.masks_warned = false,
-            Err(e) => {
-                self.mask.clear();
-                if !self.masks_warned { self.inform(&e.to_string()); self.masks_warned = true; }
+        if !self.mask.enabled() {
+            if let Some(preview) = &mut self.preview { preview.restoring = None; }
+            self.set_mask_problem(None);
+        }
+    }
+
+    fn set_mask_problem(&mut self, problem: Option<String>) {
+        if self.mask_problem == problem { return; }
+        let first = self.mask_problem.is_none();
+        self.mask_problem.clone_from(&problem);
+        if matches!(self.page.as_str(), "preview" | "settings" | "panels") {
+            let _ = self.send(json!({"type":"maskStatus","problem":problem}));
+        } else if let Some(text) = problem.filter(|_| first) { self.inform(&text); }
+    }
+
+    pub fn poll_mask(&mut self) -> AppResult {
+        let restoring = self.preview.as_ref().and_then(|p| p.restoring);
+        let result = match self.mask.poll() {
+            Some(result) => result,
+            None if restoring.is_some_and(|start| start.elapsed() >= Duration::from_secs(6)) => Err("桌面仍在变化，稍后会自动重试".into()),
+            None => return Ok(()),
+        };
+        let problem = match result {
+            Ok(0) => None,
+            Ok(n) => Some(format!("{n} 个原图标无法准确匹配，已保留")),
+            Err(e) if !self.mask.enabled() => Some(e.to_string()),
+            Err(e) => Some(format!("未能隐藏原图标。{e}")),
+        };
+        // 恢复操作只属于发起它的空预览。离开页面或生成新预览后，旧结果不能关闭新窗口。
+        if let Some(preview) = self.preview.as_mut().filter(|p| p.restoring.is_some() && p.kind == "organize") {
+            preview.restoring = None;
+            self.mask_problem = problem;
+            if self.page == "preview" && self.mask_problem.is_none() && preview.revision == self.revision && !self.cfg.hidden {
+                return self.hide_web();
             }
+            return self.refresh_organize(true);
         }
+        self.set_mask_problem(problem);
+        Ok(())
     }
 
     pub fn id_for(&self, hwnd: HWND) -> Option<String> {
@@ -237,6 +277,7 @@ impl App {
 
     pub fn recreate(&mut self) {
         self.cancel_gesture();
+        self.mask.clear();
         self.clear_hint();
         if let Some(hwnd) = self.tooltip.take() { unsafe { let _ = DestroyWindow(hwnd); } }
         self.web.take();
@@ -254,6 +295,7 @@ impl App {
 
     pub fn sync(&mut self, reset: bool) -> AppResult {
         self.clear_hint();
+        if reset || self.cfg.hidden || !self.cfg.preferences.hide_managed { self.mask.clear(); }
         if reset || self.cfg.hidden { self.renderer.clear_images(); }
         if self.cfg.hidden { self.assets.release_icons(); }
         if reset {
@@ -261,7 +303,6 @@ impl App {
             if let Some(id) = self.editing.take() { let _ = self.send(json!({"type":"panelDiscarded","id":id})); }
             self.ui.clear();
             self.folders.clear();
-            self.mask.clear();
         }
         let space = &self.cfg.space;
         if self.editing.as_deref().is_some_and(|id| space.panel(id).is_none()) { self.editing = None; }
@@ -369,7 +410,7 @@ impl App {
                 scan.desktop.push(old.clone());
             }
         }
-        let changed = self.desktop != scan.desktop;
+        let changed = !self.scanned || self.desktop != scan.desktop;
         self.desktop = scan.desktop;
         let added: Vec<_> = if self.scanned && self.cfg.auto_rules {
             self.desktop.iter().filter(|row| {
@@ -404,13 +445,15 @@ impl App {
         if !added.is_empty() {
             let plans = rules::automatic(&self.cfg, &added);
             if !plans.is_empty() {
-                if let Err(err) = file_ops::apply(&mut self.cfg, &plans, "自动整理新项目", None) {
+                if let Err(err) = file_ops::apply(&mut self.cfg, &plans, "自动整理新项目", file_ops::PlanMode::Files) {
                     self.cfg.auto_rules = false;
                     config::save(&self.cfg)?;
                     self.inform(&format!("自动整理已暂停 · {err}"));
                 } else {
                     self.revision += 1;
-                    self.inform(&format!("已处理 {} 项，待确认 {} 项", plans.len(), self.cfg.pending.len()));
+                    if !self.cfg.pending.is_empty() {
+                        self.inform(&format!("有 {} 项需要在整理规则中确认", self.cfg.pending.len()));
+                    }
                     self.sync(false)?;
                     return Ok(());
                 }
@@ -422,7 +465,11 @@ impl App {
             self.ui.get_mut(id).unwrap().scroll = offset;
             self.paint(id)?;
         }
-        if changed || self.last_mask.elapsed() >= Duration::from_secs(15) { self.refresh_mask(); }
+        if changed {
+            self.refresh_mask();
+            self.mask.audit();
+        }
+        self.refresh_organize(changed)?;
         if self.page == "search" && (apps_changed || changed || !redraw.is_empty()) { self.search_results(None)?; }
         if !redraw.is_empty() { self.push_counts()?; }
         Ok(())
@@ -495,6 +542,31 @@ impl App {
         self.sync(false)
     }
 
+    // 显示桌面并不一定触发分区的 WM_ACTIVATE。沿用主定时器，只在桌面切换或窗口掉层时恢复。
+    fn maintain_desktop(&mut self) -> AppResult {
+        if self.cfg.hidden || self.shell_due.is_some() || self.last_layer_check.elapsed() < Duration::from_millis(200) { return Ok(()); }
+        self.last_layer_check = Instant::now();
+        let foreground = unsafe { GetForegroundWindow() };
+        let previous = self.desktop_layer;
+        self.desktop_layer = desktop::DesktopLayer::current(foreground);
+        if previous != self.desktop_layer { self.mask.check_surface(); }
+        let Some(layer) = self.desktop_layer else { return Ok(()) };
+        if layer.entered(previous) { self.mask.audit(); }
+        let mut redraw = Vec::new();
+        for panel in self.cfg.space.panels.iter().filter(|p| p.visible()) {
+            let Some(&hwnd) = self.windows.get(&panel.id) else { continue };
+            let invisible = unsafe { IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() };
+            match layer.update(previous, hwnd == foreground, invisible) {
+                desktop::LayerUpdate::Keep => continue,
+                desktop::LayerUpdate::Repaint => redraw.push(panel.id.clone()),
+                desktop::LayerUpdate::Position => {}
+            }
+            window::show_panel(hwnd, panel);
+        }
+        for id in redraw { self.paint(&id)?; }
+        Ok(())
+    }
+
     fn tick(&mut self) -> AppResult {
         self.update_tick()?;
         if self.web.as_ref().is_some_and(Web::timed_out) {
@@ -503,12 +575,14 @@ impl App {
         self.show_hint()?;
         if self.gesture.is_none() {
             if self.shell_due.is_some_and(|due| Instant::now() >= due) { self.restore_shell()?; }
+            self.maintain_desktop()?;
             if self.scan_due.is_some_and(|due| Instant::now() >= due) || self.last_scan.elapsed().as_secs() >= 8 {
                 self.scan_due = None;
                 self.scan(false, self.last_apps.elapsed().as_secs() >= 300);
             }
             if let Some(scan) = self.catalog.poll() { self.accept(scan)?; }
         }
+        self.poll_mask()?;
         let changed = self.assets.drain(self.cfg.hidden);
         if !changed.is_empty() {
             let ids: Vec<_> = self.windows.keys().filter(|id| changed.contains("") ||
@@ -549,6 +623,8 @@ impl App {
                 self.assets.release_icons();
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                self.mask.check_surface();
+                self.mask.request();
                 let screens = layout::monitors();
                 if let Some(web) = &self.web { let _ = web.keep_visible(&screens); }
                 self.assets.sampled = false;
@@ -567,7 +643,6 @@ impl App {
             WM_HOTKEY => match w.0 {
                 1 => self.open_page("search", "", Value::Null)?,
                 2 => self.command(json!({"cmd":"toggle"}))?,
-                3 => self.command(json!({"cmd":"undo"}))?,
                 4 => self.open_page("new", "", Value::Null)?,
                 _ => {}
             },
@@ -596,15 +671,22 @@ impl App {
                 }
             }
             Event::WebFailed(hwnd, reason) => if self.web.as_ref().is_some_and(|web| web.hwnd == hwnd) { self.workspace_failed(&reason)?; },
+            Event::IconLayout(list) => self.mask.layout_changed(Some(list)),
+            Event::ShellChange(desktop) => {
+                if desktop { self.mask.layout_changed(None); }
+                self.scan_due = Some(Instant::now() + Duration::from_millis(240));
+            }
             event if self.job.is_some() => return self.during_job(event),
             Event::Exit => self.exiting = true,
             Event::Explorer => {
                 self.tray_ok = tray::add(self.host).is_ok();
                 self.schedule_shell_restore();
             }
-            Event::ShellChange => self.scan_due = Some(Instant::now() + Duration::from_millis(240)),
             Event::DesktopClick(point) => {
-                if self.cfg.preferences.double_click_hide && self.clicks.hit(point) { self.command(json!({"cmd":"toggle"}))?; }
+                if self.cfg.preferences.double_click_hide && self.clicks.hit(point) {
+                    self.command(json!({"cmd":"toggle"}))?;
+                    if self.cfg.hidden { self.inform("分区和组件已隐藏。再次双击桌面空白处或按 Ctrl + Alt + H 恢复。"); }
+                }
             }
             Event::Cli(args) => self.cli(args)?,
             Event::Hover(hwnd, enter) => if let Some(id) = self.id_for(hwnd) {
@@ -633,7 +715,6 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.mask.clear();
         self.recreate();
         self.watches = Watches::default();
         let _ = desktop::listen(self.host, false);

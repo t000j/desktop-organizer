@@ -3,7 +3,7 @@ use crate::{
     model::{key, valid_id, valid_path, AppConfig, RuleActionKind as Kind, RuleCondition, RuleConfig},
     shell, AppResult,
 };
-use std::{collections::{HashMap, HashSet}, path::Path};
+use std::{collections::HashSet, path::Path};
 
 pub fn validate(rules: &[RuleConfig], cfg: &AppConfig) -> AppResult {
     let mut ids = HashSet::new();
@@ -121,8 +121,8 @@ pub fn pending(cfg: &AppConfig) -> Vec<Proposal> {
 pub fn organize(cfg: &AppConfig, rows: &[Row]) -> AppResult<Vec<Proposal>> {
     let space = &cfg.space;
     let inbox = space.panel("inbox").filter(|p| p.virtual_files()).or_else(|| space.panels.iter().find(|p| p.virtual_files()))
-        .ok_or("请先创建一个虚拟面板")?;
-    let managed: HashSet<_> = space.panels.iter().flat_map(|p| &p.items).map(|item| key(&item.path)).collect();
+        .ok_or("请先新建文件分区")?;
+    let managed: HashSet<_> = space.panels.iter().filter(|p| p.virtual_files()).flat_map(|p| &p.items).map(|item| key(&item.path)).collect();
     let mut items = Vec::new();
     for row in rows.iter().filter(|r| !r.missing && !r.inaccessible && !managed.contains(&key(&r.path))) {
         let (id, reason) = match row.extension.as_str() {
@@ -141,66 +141,19 @@ pub fn organize(cfg: &AppConfig, rows: &[Row]) -> AppResult<Vec<Proposal>> {
     Ok(items)
 }
 
-fn features(row: &Row) -> Vec<String> {
-    let mut out = vec![if row.is_dir { "folder".into() } else { format!("ext:{}", row.extension) }];
-    let stem = Path::new(&row.name).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-    let chars: Vec<_> = stem.chars().filter(|c| c.is_alphabetic()).take(64).collect();
-    for pair in chars.windows(2) { out.push(pair.iter().collect()); }
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
-// 在内存里训练带拉普拉斯平滑的朴素贝叶斯分类器。只提取文件名特征，不读取文档内容。
-pub fn suggest(cfg: &AppConfig, rows: &[Row]) -> Vec<Proposal> {
-    let mut training = Vec::new();
-    let mut seen = HashSet::new();
-    let mut vocab = HashSet::new();
+// 只统计当前桌面中可访问的项目。同一文件可以被多个分区引用。
+pub fn organized(cfg: &AppConfig, rows: &[Row]) -> (usize, HashSet<String>) {
+    let desktop: HashSet<_> = rows.iter().filter(|r| !r.missing && !r.inaccessible).map(|r| key(&r.path)).collect();
+    let mut paths = HashSet::new();
+    let mut hidden = HashSet::new();
     for panel in cfg.space.panels.iter().filter(|p| p.virtual_files()) {
-        let mut counts = HashMap::<String, usize>::new();
-        let mut samples = 0;
-        let defaults: &[&str] = match panel.id.as_str() {
-            "apps" => &["工具.lnk", "浏览器.url", "应用.exe"],
-            "archive" => &["项目归档.zip", "备份.7z", "已完成.rar"],
-            "working" => &["测试报告.docx", "批阅试卷.pdf", "项目数据.xlsx"],
-            "inbox" => &["临时下载.txt", "新建文档.doc", "截图.png"],
-            _ => &[],
-        };
-        for path in panel.items.iter().map(|i| i.path.as_str()).chain(defaults.iter().copied()) {
-            let row = if Path::new(path).is_absolute() {
-                seen.insert(key(path));
-                Row::read(path)
-            } else {
-                Row { name: path.into(), extension: path.rsplit('.').next().unwrap_or_default().into(), ..Default::default() }
-            };
-            samples += 1;
-            for token in features(&row) {
-                vocab.insert(token.clone());
-                *counts.entry(token).or_default() += 1;
+        for item in &panel.items {
+            let path = key(&item.path);
+            if desktop.contains(&path) {
+                paths.insert(path);
+                if panel.hidden { hidden.insert(panel.id.clone()); }
             }
         }
-        if samples > 0 { training.push((panel, counts, samples)); }
     }
-    let mut plans = Vec::new();
-    for row in rows.iter().filter(|v| !seen.contains(&key(&v.path))) {
-        let tokens: Vec<_> = features(row).into_iter().filter(|s| vocab.contains(s)).collect();
-        if tokens.is_empty() { continue; }
-        let mut scores: Vec<_> = training.iter().map(|(panel, counts, n)| {
-            let logp: f64 = tokens.iter().map(|s| {
-                let count = counts.get(s).copied().unwrap_or(0);
-                ((count + 1) as f64 / (n + 2) as f64).ln()
-            }).sum();
-            (*panel, logp)
-        }).collect();
-        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let Some(&(panel, best)) = scores.first() else { continue };
-        if scores.get(1).is_some_and(|s| (best - s.1).abs() < 0.0001) { continue; }
-        let mut p = Proposal::to_panel(&row.path, panel, None, false);
-        let sum: f64 = scores.iter().map(|v| (v.1 - best).exp()).sum();
-        p.score = Some((100. / sum).round() as u32);
-        p.reason = format!("本地分类 · {} 个匹配特征", tokens.len());
-        p.review = true;
-        plans.push(p);
-    }
-    plans
+    (paths.len(), hidden)
 }

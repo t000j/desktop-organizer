@@ -394,11 +394,17 @@ impl Renderer {
         }
         let width = f.actions.iter().filter(|(hit, r)| r.y < HEADER && *hit != Hit::Fold).map(|(_, r)| r.x).min().unwrap_or(f.w);
         let count = if p.widget.as_deref() == Some("todo") { Some(p.tasks.iter().filter(|t| !t.done).count()) }
-            else if p.widget.is_none() { Some(f.order.len()) } else { None };
+            else if p.widget.is_none() && (p.collapsed || !ui.filter.is_empty()) { Some(f.order.len()) } else { None };
         let badge = count.filter(|_| width >= 188).map(|n| if n > 999 { "999+".to_owned() } else { n.to_string() });
-        let title_x = if width >= 144 { 71 } else { 38 };
-        let title_w = width - title_x - if badge.is_some() { 39 } else { 4 };
-        if width >= 144 { self.panel_mark(p, c, locked, ui.emphasis(&Hit::Header)); }
+        let title_x = if width < 144 { 38 }
+            else if p.virtual_files() && !locked {
+                self.fill(Rect::new(39, 20, 8, 8), 4, c.accent, 0.92);
+                55
+            } else {
+                self.panel_mark(p, c, locked, ui.emphasis(&Hit::Header));
+                71
+            };
+        let title_w = (width - title_x - if badge.is_some() { 39 } else { 4 }).max(1);
         self.text(&look.font, &p.title, Rect::new(title_x, 3, title_w, 41), look.title_size as i32, true, false, c.ink, 1.);
         if let Some(badge) = badge {
             let r = Rect::new(width - 36, 14, 32, 20);
@@ -469,18 +475,18 @@ impl Renderer {
             let r = f.content;
             let y = r.y + r.h / 2;
             let (title, hint) = if ui.error.is_some() { ("目录暂时不可用", ui.error.as_deref().unwrap_or_default()) }
-                else if !ui.filter.is_empty() { ("没有符合条件的文件", "点击筛选栏清除条件") }
-                else if p.real_folder.is_some() { ("这个目录还是空的", "拖入文件可预览移动位置") }
-                else { ("拖入文件或快捷方式", "保留原位置，或点右上角 ＋ 添加") };
+                else if !ui.filter.is_empty() { ("没有匹配的文件", "点击筛选栏清除条件") }
+                else if p.real_folder.is_some() { ("文件夹为空", "拖入文件可预览移动位置") }
+                else { ("拖入文件或快捷方式", "") };
             if r.h >= 118 {
                 self.fill(Rect::new(f.w / 2 - 24, y - 52, 48, 40), 13, c.accent, 0.10);
                 self.outline(Rect::new(f.w / 2 - 15, y - 43, 30, 22), 6, c.accent, 0.85, 1.3);
                 self.line((f.w / 2 - 7, y - 32), (f.w / 2 + 7, y - 32), c.accent, 0.88, 1.3);
                 self.line((f.w / 2, y - 39), (f.w / 2, y - 25), c.accent, 0.88, 1.3);
             }
-            let top = if r.h >= 118 { y - 7 } else { y - 25 };
+            let top = if r.h >= 118 { y - 7 } else if hint.is_empty() { y - 12 } else { y - 25 };
             self.text(&look.font, title, Rect::new(14, top, f.w - 28, 24), 14, true, true, c.ink, 0.87);
-            self.text(&look.font, hint, Rect::new(16, top + 26, f.w - 32, 20), 12, false, true, c.ink, 0.62);
+            if !hint.is_empty() { self.text(&look.font, hint, Rect::new(16, top + 26, f.w - 32, 20), 12, false, true, c.ink, 0.62); }
         }
         // 以一屏最多能看到的图标数估算像素预算。滚到最后一行也沿用相同的缓存尺寸。
         let slots = ((f.content.h / f.cell_h + 2) as usize * f.cols).min(f.order.len()).max(1);
@@ -518,8 +524,9 @@ impl Renderer {
                 self.fill(b, 8, c.accent, 1.);
                 self.text("Segoe UI Symbol", mark, b, 11, false, true, c.accent_ink(), 1.);
             }
-            let title = if row.missing { format!("失效 · {}", row.name) }
-                else if row.inaccessible { format!("离线 · {}", row.name) } else { row.name.clone() };
+            let name = row.display_name();
+            let title = if row.missing { format!("失效 · {name}") }
+                else if row.inaccessible { format!("离线 · {name}") } else { name.to_owned() };
             let color = if bad { danger } else { c.ink };
             if grid {
                 self.text(&look.font, &title, Rect::new(r.x + 2, r.y + f.icon + 8, r.w - 4, 24), 12, false, true, color, 0.96);

@@ -82,7 +82,7 @@ function catalogPage() {
       <div class="widget-info"><div class="between"><div class="widget-name"><h2>${types[kind]}</h2>
         ${count?btn(count,'widgetInstances',kind,'added-link',`aria-label="查看已添加的${types[kind]}，共 ${count} 个" title="已添加 ${count} 个，点击查看"`,'check'):''}</div>
         <button class="add-widget slim" data-page="new" data-id="${kind}" aria-label="添加${types[kind]}">${icon('plus')}添加</button>
-      </div><p>${description}</p></div>
+      </div></div>
     </article>`;
   }).join('');
   const added = instances.map(p=>`<div class="entry" data-category="已添加" data-kind="${esc(p.widget)}"
@@ -119,7 +119,7 @@ function filterCatalog() {
       row.hidden = !generic && !row.dataset.plugin.toLocaleLowerCase().includes(q);
       if (!row.hidden) matches = true;
     }
-    scriptSection.hidden = !['全部','脚本'].includes(category) || !matches;
+    scriptSection.hidden = !(category==='脚本' || (category==='全部' && q)) || !matches;
     if (!scriptSection.hidden) visible++;
   }
   $('empty-catalog').hidden = visible>0;
@@ -156,7 +156,7 @@ function weatherFields(p) {
   const o = p.options, city = o.city || {};
   return `<div class="stack tight">
     ${!state.prefs.weather ? `<div class="notice warn">联网天气已关闭，仍可手动填入城市和坐标。
-      ${go('系统与隐私','settings','','slim')}</div>`:''}
+      ${go('组件权限','settings','privacy','slim')}</div>`:''}
     <div class="row nowrap">${input('city-search','','输入城市名或拼音','text','maxlength="64" autocomplete="off"')}
       ${btn('查询城市','citySearch','','slim','id="city-button"'+disabled(!state.prefs.weather))}</div>
     <div id="city-results" class="stack tight" aria-live="polite"></div>
@@ -258,7 +258,7 @@ function widgetEditor(p) {
   };
   const size = !p.group && !p.positionLocked ? field('组件尺寸',sizeSelect('widget-size',true)) : '';
   const style = styles[kind] ? field('显示方式',select('widget-style',styles[kind],o.style)) : '';
-  const preferences = () => go('系统与隐私','settings','','slim');
+  const preferences = () => go('组件权限','settings','privacy','slim');
   let content = '';
   switch (kind) {
     case 'clock':
@@ -267,8 +267,8 @@ function widgetEditor(p) {
     case 'music':
       content = `<div class="row">${check('rotate','播放时旋转封面',o.rotate)}${check('compact','暂停后收起',o.compact_on_pause)}</div>
         ${pickLine('source','本地歌词 · 可选',o.source,'both','选择单个 LRC 文件或歌词目录')}
-        <p>点击封面切换形态，沉浸模式同步歌词，拉高面板可看下一句。目录按“歌曲名.lrc”匹配，单个文件固定使用。仅支持接入系统媒体会话的播放器。</p>
-        <p>点击进度条可定位到歌曲中间，部分播放器不提供进度或切歌能力。</p>`;
+        <p>歌词目录按「歌曲名.lrc」匹配。</p>
+        <p>部分播放器不支持进度调整或切歌。</p>`;
       break;
     case 'weather': content=weatherFields(p); break;
     case 'note':
@@ -277,22 +277,22 @@ function widgetEditor(p) {
         <div class="row">${['#ffcb81','#9edbc4','#9bceff','#cbb1ff','#f5aabe'].map(color=>`<button class="color-dab"
           type="button" aria-label="选择 ${color}" style="background:${color}" data-act="noteColor" data-id="${color}"></button>`).join('')}
           <small>便签颜色</small></div>
-        <p>支持标题、粗体、斜体、删除线、行内代码、引用、清单和代码块。桌面右上角菱形可以切换置顶。</p>`;
+        <p>支持 Markdown 常用格式。</p>`;
       break;
     case 'todo': case 'calendar': content=calendarFields(p); break;
     case 'focus':
       content=`<div class="grid">${field('专注分钟',input('focus-min',o.focus,'','number','required min="1" max="180"'))}
         ${field('休息分钟',input('rest-min',o.rest,'','number','required min="1" max="60"'))}</div>
-        <p>时长从下一轮开始生效。计时结束会提醒，并等待你开始下一轮。隐藏全部面板时计时继续，单独停用组件会暂停。</p>
+        <p>新时长从下一轮生效。单独停用组件会暂停计时。</p>
         <div>${btn('查看专注记录','activityDetails',p.id,'slim')}</div>`;
       break;
     case 'recent':
-      content = note('最近修改会合并桌面、文件面板和历史记录中的文件。单击打开，右侧箭头可定位到文件夹。') +
+      content = note('「最近修改」包含桌面、分区和历史记录中的文件。') +
         (state.prefs.windows_recent?'':'<p>Windows 最近访问需单独开启。</p><div>'+preferences()+'</div>');
       break;
     case 'clipboard':
-      content = `${note(state.prefs.clipboard_history?'当前保留最近 30 条。点击文本重新复制，点击星标收藏到列表顶部。':
-        state.prefs.clipboard?'只显示当前剪贴板预览，历史和收藏可在隐私设置里开启。':'默认关闭，需在系统与隐私中允许读取剪贴板。')}
+      content = `${note(state.prefs.clipboard_history?'保留最近 30 条，退出时清空。':
+        state.prefs.clipboard?'当前仅显示预览，可在组件权限中开启历史和收藏。':'请先允许读取剪贴板。')}
         <div class="row">${preferences()}${btn('清空组件历史','clearClips','','quiet slim')}</div>`;
       break;
     case 'launcher': content=launcherFields(p); break;
@@ -308,10 +308,10 @@ function widgetEditor(p) {
     }
     case 'countdown':
       content=`${field('目标日期与时间',input('target-date',localDate(o.target).slice(0,16),'','datetime-local','required'))}
-        ${check('annual','每年重复，例如生日或纪念日',o.repeat)}
-        <p>把面板名称改成目标名称，到达时会发出本机提醒。</p>`;
+        ${check('annual','每年重复',o.repeat)}
+        <p>到时将在本机提醒。</p>`;
       break;
-    case 'monitor': content=note('系统盘显示容量使用率，GPU 显示最忙引擎的利用率。计数器不可用时显示横线，网络速率按本机活动接口汇总。'); break;
+    case 'monitor': content=note('GPU 显示最忙引擎的利用率。横线表示暂无数据。'); break;
     case 'activity':
       content=`${note(state.prefs.usage?'正在记录组件可见时的前台应用使用时间。空闲超过一分钟会暂停。':'只统计已完成的专注时段。前台应用记录需单独授权。')}
         <div class="row">${preferences()}${btn('查看本机记录','activityDetails',p.id,'slim')}</div>`;

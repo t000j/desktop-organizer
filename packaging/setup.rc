@@ -1,0 +1,23 @@
+#include <windows.h>
+#include <commctrl.h>
+
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
+
+101 DIALOGEX 0, 0, 302, 186
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "安装桌面整理器"
+FONT 9, "Microsoft YaHei UI", 400, 0, 134
+BEGIN
+    ICON            1, 100, 16, 15, 21, 21
+    LTEXT           "Rust 桌面整理器", 101, 45, 10, 240, 16, SS_NOPREFIX
+    LTEXT           "", 102, 45, 28, 240, 12, SS_NOPREFIX
+    LTEXT           "安装位置", -1, 16, 51, 140, 11
+    EDITTEXT        103, 16, 65, 218, 17, ES_AUTOHSCROLL | ES_READONLY | WS_TABSTOP
+    PUSHBUTTON      "更改…", 104, 240, 64, 46, 19
+    AUTOCHECKBOX    "创建桌面快捷方式", 105, 16, 94, 128, 13
+    AUTOCHECKBOX    "完成后打开桌面整理器", 106, 149, 94, 137, 13
+    LTEXT           "", 107, 16, 118, 270, 24, SS_NOPREFIX
+    CONTROL         "", 108, "msctls_progress32", PBS_MARQUEE | NOT WS_VISIBLE, 16, 142, 270, 3
+    DEFPUSHBUTTON   "安装", IDOK, 165, 155, 58, 20
+    PUSHBUTTON      "取消", IDCANCEL, 229, 155, 57, 20
+END

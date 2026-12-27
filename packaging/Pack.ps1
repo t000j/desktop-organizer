@@ -90,9 +90,21 @@ try {
         (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash -ne $asset.SHA256) {
         throw '安装包或更新包校验失败。'
     }
+    # 此版本 Velopack 将完整包附在 Setup.exe 末尾。向导复用同一份字节进行离线升级，格式变化时拒绝发布。
+    $payload = [IO.File]::ReadAllBytes($setup[0].FullName)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        if ($payload.Length -le $package.Length -or
+            [Convert]::ToHexString($sha.ComputeHash($payload, ($payload.Length - $package.Length), $package.Length)) -ne $asset.SHA256) {
+            throw 'Velopack 安装器中的完整包与更新包不一致。'
+        }
+    } finally { $sha.Dispose() }
+    & (Join-Path $PSScriptRoot 'Build.ps1') -InstallerPayload $setup[0].FullName -PackageSize $package.Length
+    $wizard = Get-Item -LiteralPath (Join-Path $binaryDir 'organizer-setup.exe')
+    if ($wizard.VersionInfo.ProductVersion -cne $version -or $wizard.Length -le $payload.Length) { throw '安装向导版本或大小不正确。' }
     $signed = New-OrganizerSignedIndex $feed
     $bundle = [IO.Directory]::CreateDirectory((Join-Path $temp 'publish')).FullName
-    Copy-Item -LiteralPath $setup[0].FullName -Destination (Join-Path $bundle 'Desktop-Organizer-Setup.exe')
+    Copy-Item -LiteralPath $wizard.FullName -Destination (Join-Path $bundle 'Desktop-Organizer-Setup.exe')
     Copy-Item -LiteralPath $package.FullName -Destination $bundle
     [IO.File]::WriteAllText((Join-Path $bundle $indexName), $feed)
     [IO.File]::WriteAllText((Join-Path $bundle "updates.$channel.json"), $signed)

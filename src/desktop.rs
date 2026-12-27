@@ -1,18 +1,21 @@
+mod icons;
+
 use crate::{file_ops::Row, model::{key, Workspace}, AppResult};
+use icons::{Probe, Surface, Watch};
 use std::{
-    collections::{HashMap, HashSet}, mem::size_of, os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path, process::{Child, Command}, time::Instant,
+    collections::HashSet, mem::size_of, os::windows::{io::AsRawHandle, process::CommandExt},
+    process::{Child, Command}, time::{Duration, Instant},
 };
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WAIT_OBJECT_0},
         Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, EqualRgn, GetWindowRgn, SetWindowRgn, HRGN, RGN_DIFF, RGN_ERROR},
-        System::{Com::{CoCreateInstance, IBindCtx, CLSCTX_ALL, CLSCTX_INPROC_SERVER}, Threading::*},
+        System::{Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER}, Threading::*},
         UI::{
-            Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Children, UIA_ListItemControlTypeId},
+            Accessibility::{CUIAutomation, IUIAutomation, UIA_ListControlTypeId},
             Input::{KeyboardAndMouse::GetDoubleClickTime, *},
-            Shell::{IShellItem, IVirtualDesktopManager, SHCreateItemFromParsingName, VirtualDesktopManager, SIGDN_NORMALDISPLAY},
+            Shell::{IVirtualDesktopManager, VirtualDesktopManager},
             WindowsAndMessaging::*,
         },
     },
@@ -45,14 +48,50 @@ pub fn is_surface(point: POINT) -> bool {
     }
 }
 
-// 保留顶层窗口的 OLE 和键盘能力，在 Explorer 的桌面宿主上方、普通应用下方定位。
+fn surface() -> Option<HWND> {
+    let root = unsafe { GetAncestor(icon_list()?, GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DesktopLayer {
+    root: HWND,
+    focused: bool,
+    below: Option<HWND>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerUpdate { Keep, Position, Repaint }
+
+impl DesktopLayer {
+    pub fn current(foreground: HWND) -> Option<Self> {
+        let root = surface()?;
+        // Win+D 的动画可能晚于前台切换。跟踪桌面下方的相邻窗口，不遍历其他应用。
+        let below = unsafe { GetWindow(root, GW_HWNDNEXT).ok() };
+        let focused = foreground == root || foreground == unsafe { GetShellWindow() };
+        Some(Self { root, focused, below })
+    }
+
+    pub fn entered(self, previous: Option<Self>) -> bool {
+        self.focused && !previous.is_some_and(|old| old.focused && old.root == self.root)
+    }
+
+    pub fn update(self, previous: Option<Self>, active: bool, invisible: bool) -> LayerUpdate {
+        if invisible { return LayerUpdate::Repaint; }
+        if active || previous == Some(self) { return LayerUpdate::Keep; }
+        if self.entered(previous) { return LayerUpdate::Repaint; }
+        LayerUpdate::Position
+    }
+}
+
+// Win+D 有时把桌面宿主移到普通窗口的最前面。此时不能把分区送到它背后，也不能跟随置顶窗口。
 pub fn anchor(hwnd: HWND) -> Option<HWND> {
     unsafe {
-        let Some(list) = icon_list() else { return Some(HWND_BOTTOM) };
-        let root = GetAncestor(list, GA_ROOT);
-        if root.is_invalid() { return Some(HWND_BOTTOM); }
-        let previous = GetWindow(root, GW_HWNDPREV).unwrap_or(HWND_BOTTOM);
-        (previous != hwnd).then_some(previous)
+        let Some(root) = surface() else { return Some(HWND_BOTTOM) };
+        let Ok(previous) = GetWindow(root, GW_HWNDPREV) else { return Some(HWND_TOP) };
+        if previous == hwnd { return None; }
+        if GetWindowLongW(previous, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 { return Some(HWND_TOP); }
+        Some(previous)
     }
 }
 
@@ -99,21 +138,10 @@ impl DoubleClick {
             });
             if !twice { self.0 = Some((now, point)); return false; }
             let Ok(element) = automation().and_then(|a| a.ElementFromPoint(point)) else { return false };
-            element.CurrentControlType().is_ok_and(|kind| kind != UIA_ListItemControlTypeId) && is_surface(point)
+            // 桌面图标内的文本、图片子元素也会收到双击，只有列表本身才是空白。
+            element.CurrentControlType().is_ok_and(|kind| kind == UIA_ListControlTypeId) && is_surface(point)
         }
     }
-}
-
-fn display_name(row: &Row) -> String {
-    unsafe {
-        let item: windows::core::Result<IShellItem> = SHCreateItemFromParsingName(&HSTRING::from(&row.path), None::<&IBindCtx>);
-        if let Ok(buf) = item.and_then(|v| v.GetDisplayName(SIGDN_NORMALDISPLAY)) {
-            let text = buf.to_string().unwrap_or_default();
-            windows::Win32::System::Com::CoTaskMemFree(Some(buf.0.cast()));
-            if !text.is_empty() { return text.to_lowercase(); }
-        }
-    }
-    row.name.to_lowercase()
 }
 
 type Area = (i32, i32, i32, i32);
@@ -151,15 +179,16 @@ impl Drop for Region {
 
 fn mask_path(pid: u32) -> std::path::PathBuf { crate::config::local_dir().join(format!("icon-region-{pid}.json")) }
 
-unsafe fn restore(list: HWND, pid: u32) {
+unsafe fn restore(list: HWND, pid: u32, last: &[Area]) {
     if GetPropW(list, MARK).0 as usize == pid as usize && pid != 0 {
         // 写入后若有第三方接管同一窗口，不能把对方的裁剪区域一并移除。
         let file = mask_path(pid);
         let Ok(actual) = Region::current(list) else { return };
         if let Some(actual) = actual {
-            let ours = crate::config::read::<Vec<Vec<Area>>>(&file).is_ok_and(|versions| {
-                versions.iter().any(|areas| Region::build(areas).is_ok_and(|expected| EqualRgn(actual.0, expected.0).as_bool()))
-            });
+            let matches = |areas: &[Area]| Region::build(areas).is_ok_and(|expected| EqualRgn(actual.0, expected.0).as_bool());
+            let ours = if last.is_empty() {
+                crate::config::read::<Vec<Vec<Area>>>(&file).is_ok_and(|versions| versions.iter().any(|areas| matches(areas)))
+            } else { matches(last) };
             if ours && SetWindowRgn(list, None, true) == 0 { return; }
         }
         let _ = RemovePropW(list, MARK);
@@ -183,7 +212,7 @@ pub fn watchdog(pid: u32) {
             let _ = CloseHandle(handle);
             if waited != WAIT_OBJECT_0 { return; }
         }
-        if let Some(list) = icon_list() { restore(list, pid); }
+        if let Some(list) = icon_list() { restore(list, pid, &[]); }
     }
 }
 
@@ -192,6 +221,12 @@ pub struct Mask {
     list: Option<HWND>,
     keeper: Option<Child>,
     last: Vec<Area>,
+    wanted: HashSet<String>,
+    watch: Option<Watch>,
+    probe: Option<Probe>,
+    due: Option<Instant>,
+    stale_since: Option<Instant>,
+    confirming: bool,
 }
 
 impl Mask {
@@ -217,76 +252,197 @@ impl Mask {
         Ok(())
     }
 
-    pub fn clear(&mut self) {
-        if let Some(list) = self.list.take() { unsafe { restore(list, std::process::id()); } }
+    fn release(&mut self) {
+        if let Some(list) = self.list {
+            let pid = std::process::id();
+            unsafe {
+                restore(list, pid, &self.last);
+                if GetPropW(list, MARK).0 as usize == pid as usize { return; }
+            }
+            self.list = None;
+        }
         self.last.clear();
+        self.stale_since = None;
     }
 
-    // Explorer 只临时裁掉能唯一对应到文件的图标。已有的第三方窗口区域保持不动。
-    pub fn refresh(&mut self, space: &Workspace, desktop: &[Row]) -> AppResult {
+    pub fn clear(&mut self) {
+        self.watch = None;
+        self.wanted.clear();
+        self.due = None;
+        self.confirming = false;
+        if let Some(probe) = &mut self.probe { probe.obsolete = true; }
+        self.release();
+    }
+
+    pub fn enabled(&self) -> bool { !self.wanted.is_empty() }
+
+    pub fn check_surface(&mut self) {
+        if let Some(watch) = &self.watch {
+            if Surface::current().ok() != Some(watch.surface) {
+                self.watch = None;
+                self.release();
+                self.request();
+            }
+        }
+    }
+
+    pub fn configure(&mut self, space: &Workspace, desktop: &[Row]) {
         let managed: HashSet<_> = space.panels.iter().filter(|p| p.virtual_files() && !p.hidden)
             .flat_map(|p| p.items.iter().map(|v| key(&v.path))).collect();
-        if !desktop.iter().any(|row| managed.contains(&key(&row.path))) { self.clear(); return Ok(()); }
-        let mut names = HashMap::<String, Option<bool>>::new();
-        for item in desktop {
-            let present = managed.contains(&key(&item.path));
-            let mut labels = HashSet::from([display_name(item), item.name.to_lowercase()]);
-            if item.extension == "lnk" || item.extension == "url" {
-                if let Some(stem) = Path::new(&item.name).file_stem() { labels.insert(stem.to_string_lossy().to_lowercase()); }
+        let wanted: HashSet<_> = desktop.iter().filter(|r| !r.missing && !r.inaccessible)
+            .map(|r| key(&r.path)).filter(|path| managed.contains(path)).collect();
+        if wanted.is_empty() { self.clear(); return; }
+        if self.wanted == wanted { return; }
+        // 移出分区时先归还原图标，新增引用则可保留旧区域直到取得新结果。
+        if !self.wanted.is_subset(&wanted) { self.release(); }
+        self.wanted = wanted;
+        self.confirming = false;
+        self.request();
+    }
+
+    pub fn request(&mut self) {
+        if !self.enabled() { return; }
+        if let Some(probe) = &mut self.probe { probe.obsolete = true; }
+        self.due = Some(Instant::now());
+    }
+
+    // 返回桌面、重新打开收纳页时主动核对一次。已有读取或重排任务时沿用该任务。
+    pub fn audit(&mut self) {
+        if self.probe.is_none() && self.stale_since.is_none() { self.request(); }
+    }
+
+    pub fn layout_changed(&mut self, list: Option<HWND>) {
+        if !self.enabled() { return; }
+        if let Some(list) = list {
+            if self.watch.as_ref().is_none_or(|watch| watch.surface.list() != list) { return; }
+        }
+        self.request();
+        let now = Instant::now();
+        // 批量重排只读一次。若桌面迟迟未稳定，先恢复原图标，不能一直沿用旧坐标。
+        self.stale_since.get_or_insert(now);
+        self.due = Some(now + Duration::from_millis(90));
+    }
+
+    pub fn poll(&mut self) -> Option<AppResult<usize>> {
+        let now = Instant::now();
+        if !self.enabled() {
+            // 取消收纳后若系统暂时不允许还原，保留所有权并重试。
+            if self.list.is_none() || self.due.is_some_and(|due| due > now) { return None; }
+            self.release();
+            self.due = Some(now + Duration::from_secs(1));
+            return Some(if self.list.is_none() { Ok(0) } else { Err("系统暂未恢复桌面图标，将自动重试".into()) });
+        }
+        match self.advance(now) {
+            Ok(None) if self.stale_since.is_some_and(|start| now.duration_since(start) >= Duration::from_millis(350)) => {
+                self.release();
+                None
             }
-            for label in labels { names.entry(label).and_modify(|v| *v = None).or_insert(Some(present)); }
+            Ok(count) => count.map(Ok),
+            Err(error) => {
+                self.release();
+                self.confirming = false;
+                self.due = Some(now + Duration::from_secs(3));
+                Some(Err(error))
+            }
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> AppResult<Option<usize>> {
+        if let Some(mut probe) = self.probe.take() {
+            let expired = now.duration_since(probe.started) >= Duration::from_secs(5);
+            let Some(reading) = probe.poll() else {
+                // 即使 COM 调用阻塞也不再并行创建新的等待线程。
+                let timeout = expired && self.due.is_none_or(|due| now >= due);
+                probe.obsolete |= timeout;
+                self.probe = Some(probe);
+                if timeout { return Err("读取桌面图标超时".into()); }
+                return Ok(None);
+            };
+            if !probe.obsolete {
+                if expired || Surface::current()? != probe.surface {
+                    self.release();
+                    self.request();
+                    return Ok(None);
+                }
+                let interval = self.watch.as_ref().ok_or("桌面视图已更换")?.audit_interval();
+                let holes = reading?;
+                let unmatched = self.wanted.len().saturating_sub(holes.len());
+                if holes.is_empty() { self.release(); } else { self.install(probe.surface, holes)?; }
+                self.stale_since = None;
+                // Explorer 创建和重命名项目时，路径与图标可能分两次更新。先保留，再复核一次。
+                if unmatched != 0 && !self.confirming {
+                    self.confirming = true;
+                    self.due = Some(now + Duration::from_millis(450));
+                    return Ok(None);
+                }
+                self.confirming = false;
+                self.due = Some(now + interval);
+                return Ok(Some(unmatched));
+            }
+        }
+        if self.due.is_none_or(|due| now < due) { return Ok(None); }
+        let surface = Surface::current()?;
+        if !self.watch.as_ref().is_some_and(|watch| watch.surface == surface) {
+            self.release();
+            self.watch = Some(Watch::new(surface));
+        } else if self.watch.as_ref().is_some_and(|watch| !watch.connected()) {
+            self.watch = Some(Watch::new(surface));
+        }
+        if !surface.visible {
+            // 尊重 Windows 自身的“显示桌面图标”开关。
+            self.release();
+            self.due = Some(now + Duration::from_secs(3));
+            return Ok(Some(0));
+        }
+        self.probe = Some(Probe::start(surface, &self.wanted)?);
+        self.due = None;
+        Ok(None)
+    }
+
+    fn owns_region(&self, list: HWND, pid: u32) -> AppResult<bool> {
+        let owner = unsafe { GetPropW(list, MARK) }.0 as usize;
+        if let Some(region) = Region::current(list)? {
+            if owner != pid as usize || self.list != Some(list) || self.last.is_empty() ||
+                !unsafe { EqualRgn(region.0, Region::build(&self.last)?.0).as_bool() } {
+                return Err("检测到其他工具已管理桌面区域".into());
+            }
+            return Ok(true);
+        }
+        if owner != 0 && owner != pid as usize { return Err("桌面图标正在由其他进程管理".into()); }
+        Ok(false)
+    }
+
+    fn install(&mut self, surface: Surface, mut holes: Vec<Area>) -> AppResult {
+        let list = surface.list();
+        if self.list.is_some_and(|old| old != list) {
+            self.release();
+            if self.list.is_some() { return Err("正在还原先前的桌面图标".into()); }
+        }
+        let (l, t, r, b) = surface.bounds;
+        holes.push((0, 0, r - l, b - t));
+        let pid = std::process::id();
+        let applied = self.owns_region(list, pid)?;
+        if !self.keeper.as_mut().is_some_and(|p| p.try_wait().ok() == Some(None)) {
+            self.keeper = Some(Command::new(std::env::current_exe()?).arg("--recover-icons").arg(pid.to_string())
+                .creation_flags(CREATE_NO_WINDOW.0).spawn()?);
+        }
+        if applied && self.last == holes { return Ok(()); }
+        let region = Region::build(&holes)?;
+        // 记录前后两个区域。写入期间宿主或其他工具可能已接管桌面，提交前再次核对。
+        crate::config::write(&mask_path(pid), &[&self.last, &holes])?;
+        if Surface::current()? != surface || self.owns_region(list, pid)? != applied {
+            return Err("桌面视图已变化".into());
         }
         unsafe {
-            let list = icon_list().ok_or("暂时无法访问桌面图标")?;
-            if self.list != Some(list) { self.clear(); }
-            let mut bounds = RECT::default();
-            GetWindowRect(list, &mut bounds)?;
-            let automation = automation()?;
-            let children = automation.ElementFromHandle(list)?.FindAll(TreeScope_Children, &automation.CreateTrueCondition()?)?;
-            let mut holes = Vec::new();
-            let mut labels = HashMap::<String, Vec<RECT>>::new();
-            for i in 0..children.Length()? {
-                let item = children.GetElement(i)?;
-                if item.CurrentControlType()? != UIA_ListItemControlTypeId { continue; }
-                let name = item.CurrentName()?.to_string().to_lowercase();
-                if names.get(&name) == Some(&Some(true)) { labels.entry(name).or_default().push(item.CurrentBoundingRectangle()?); }
+            SetPropW(list, MARK, Some(HANDLE(pid as usize as _)))?;
+            if SetWindowRgn(list, Some(region.0), true) == 0 {
+                restore(list, pid, &self.last);
+                return Err("系统未允许裁剪桌面图标".into());
             }
-            let width = bounds.right - bounds.left;
-            let height = bounds.bottom - bounds.top;
-            for rect in labels.values().filter(|v| v.len() == 1).map(|v| v[0]) {
-                let (l, t) = (rect.left.max(bounds.left), rect.top.max(bounds.top));
-                let (r, b) = (rect.right.min(bounds.right), rect.bottom.min(bounds.bottom));
-                if r <= l || b <= t || r - l > 768 || b - t > 768 { continue; }
-                holes.push((l - bounds.left, t - bounds.top, r - bounds.left, b - bounds.top));
-            }
-            if holes.is_empty() { self.clear(); return Ok(()); }
-            holes.sort_unstable();
-            holes.push((0, 0, width, height));
-            let pid = std::process::id();
-            let owner = GetPropW(list, MARK).0 as usize;
-            if let Some(region) = Region::current(list)? {
-                if owner != pid as usize || self.last.is_empty() || !EqualRgn(region.0, Region::build(&self.last)?.0).as_bool() {
-                    return Err("检测到其他工具已管理桌面区域，原图标保持可见".into());
-                }
-            } else if owner != 0 && owner != pid as usize {
-                return Err("桌面图标正在由其他进程管理".into());
-            }
-            if !self.keeper.as_mut().is_some_and(|p| p.try_wait().ok() == Some(None)) {
-                self.keeper = Some(Command::new(std::env::current_exe()?).arg("--recover-icons").arg(pid.to_string())
-                    .creation_flags(CREATE_NO_WINDOW.0).spawn()?);
-            }
-            if self.last == holes && owner == pid as usize && Region::current(list)?.is_some() { return Ok(()); }
-            let region = Region::build(&holes)?;
-            // 先记录前后两个区域，覆盖写日志到提交窗口之间的崩溃间隙。
-            crate::config::write(&mask_path(pid), &[&self.last, &holes])?;
-            if SetPropW(list, MARK, Some(HANDLE(pid as usize as _))).is_err() || SetWindowRgn(list, Some(region.0), true) == 0 {
-                restore(list, pid);
-                return Err("系统未允许裁剪桌面图标，原图标保持可见".into());
-            }
-            std::mem::forget(region); // SetWindowRgn 成功后由 Windows 持有句柄。
-            self.list = Some(list);
-            self.last = holes;
         }
+        std::mem::forget(region); // SetWindowRgn 成功后由 Windows 持有句柄。
+        self.list = Some(list);
+        self.last = holes;
         Ok(())
     }
 }

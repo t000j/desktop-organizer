@@ -1,10 +1,19 @@
 [package]
 name = "desktop-organizer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+default-run = "desktop-organizer"
 description = "Local-first Windows desktop panels, folder portals and workspace layouts"
 license = "Apache-2.0"
 repository = "https://github.com/t000j/desktop-organizer"
+
+[features]
+installer = []
+
+[[bin]]
+name = "organizer-setup"
+path = "packaging/setup.rs"
+required-features = ["installer"]
 
 [dependencies]
 aws-lc-rs = "1.20"

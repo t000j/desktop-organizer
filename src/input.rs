@@ -268,6 +268,22 @@ impl App {
         Ok(())
     }
 
+    fn context_menu(&mut self, id: &str, pt: POINT, frame: &Frame, hit: Hit) -> AppResult {
+        self.clear_hint();
+        let hwnd = self.windows[id];
+        let command = if let Hit::Item(pos) = hit {
+            let row = self.rows(id)[frame.order[pos]].clone();
+            if !self.ui[id].selected.contains(&row.path) {
+                self.select(id, frame, pos, false, false);
+                self.paint(id)?;
+            }
+            let selected: Vec<_> = self.rows(id).iter().filter(|v| self.ui[id].selected.contains(&v.path)).collect();
+            tray::file_menu(hwnd, pt, &self.cfg, self.cfg.space.panel(id).unwrap(), &row, &selected)?
+        } else { tray::panel_menu(hwnd, pt, &self.cfg, self.cfg.space.panel(id).unwrap())? };
+        if let Some(v) = command { self.command(v)?; }
+        Ok(())
+    }
+
     fn keypress(&mut self, id: &str, key: VIRTUAL_KEY) -> AppResult {
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
@@ -282,6 +298,19 @@ impl App {
         if self.gesture.is_some() { return Ok(()); }
         let f = self.frame(id);
         match key {
+            VK_APPS | VK_F10 if key == VK_APPS || shift => {
+                let ui = &self.ui[id];
+                let focus = ui.focus.as_ref().filter(|path| ui.selected.contains(*path));
+                let pos = f.order.iter().position(|&i| {
+                    let path = &self.rows(id)[i].path;
+                    focus.map_or_else(|| ui.selected.contains(path), |focused| focused == path)
+                });
+                let (x, y, hit) = if let Some(pos) = pos.filter(|_| !p.collapsed) {
+                    let cell = f.cell(pos);
+                    (cell.x + cell.w / 2, (cell.y + cell.h / 2).clamp(0, f.h), Hit::Item(pos))
+                } else { (24, 24, Hit::Header) };
+                self.context_menu(id, POINT { x: p.x + px(x, f.dpi), y: p.y + px(y, f.dpi) }, &f, hit)
+            }
             VK_Z if ctrl => self.command(command("undo")),
             VK_N if ctrl => self.open_page("new", "", Value::Null),
             VK_SPACE if !p.collapsed && p.widget.as_deref() == Some("focus") =>
@@ -300,7 +329,7 @@ impl App {
             VK_DELETE | VK_X | VK_C | VK_A if p.widget.is_some() => Ok(()),
             VK_F if ctrl && p.widget.is_none() => self.command(command("filter")),
             VK_TAB if ctrl && p.group.is_some() => self.command(command("next")),
-            VK_F5 => { self.scan(true, true); Ok(()) }
+            VK_F5 => { self.mask.request(); self.scan(true, true); Ok(()) }
             VK_BACK if p.real_folder.is_some() => self.up(id),
             VK_A if ctrl => {
                 let all = f.order.iter().map(|&i| self.rows(id)[i].path.clone()).collect();
@@ -426,17 +455,7 @@ impl App {
                 _ => {}
             }
             WM_RBUTTONUP if self.gesture.is_some() => self.cancel_gesture(),
-            WM_RBUTTONUP => {
-                let command = if let Hit::Item(pos) = hit {
-                    let row = self.rows(id)[f.order[pos]].clone();
-                    if !self.ui[id].selected.contains(&row.path) {
-                        self.select(id, &f, pos, false, false);
-                        self.paint(id)?;
-                    }
-                    tray::file_menu(hwnd, window::cursor(), &self.cfg, self.cfg.space.panel(id).unwrap(), &row)?
-                } else { tray::panel_menu(hwnd, window::cursor(), &self.cfg, p)? };
-                if let Some(v) = command { self.command(v)?; }
-            }
+            WM_RBUTTONUP => self.context_menu(id, window::cursor(), &f, hit)?,
             _ => {}
         }
         Ok(())
